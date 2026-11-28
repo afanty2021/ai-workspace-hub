@@ -148,6 +148,8 @@ class FactValueContractTests(unittest.TestCase):
             "方向不明",                                       # 第三分支（B-M8/D-E11）
             f"P5={ump.BASELINE_P5_BP:+.1f}bp",                # 基线（B-M8 同行事实）
             f"P95={ump.BASELINE_P95_BP:+.1f}bp",
+            # 债跌阈值（#14，Q-20261128-03）：同源行新事实随行入锁（B-M8 同款扩面）
+            f"10Y 单日上行 ≥+{ump.CN10Y_RISKOFF_UP_BP:g}bp",
         ]
 
     def test_trigger_line_value_locked_in_four_entrypoint_docs(self) -> None:
@@ -170,6 +172,8 @@ class FactValueContractTests(unittest.TestCase):
         self.assertEqual(ump.ALERT_THRESH_BP, -5.0,
                          "触发线阈值漂移须四处同源行+skill+CHANGELOG 同步")
         self.assertEqual(ump.CONSEC_DAYS, 2)
+        self.assertEqual(ump.CN10Y_RISKOFF_UP_BP, 3.0,
+                         "债跌阈值漂移须四处同源行+skill+CHANGELOG 同步（#14 预注册）")
 
 
 if __name__ == "__main__":

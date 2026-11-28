@@ -299,6 +299,109 @@ class UpsertIdempotencyTests(unittest.TestCase):
         self.assertEqual(second["imported"], 0)
         self.assertEqual(second["skipped"], 2)  # 同 (series,date) 幂等 skip
 
+    def test_repair_overwrites_bad_row_and_reports(self) -> None:
+        # --force 修复通道（I-6，Q-20261128-03 ①）：同 (series,date) 覆盖写+申报。
+        # 场景=盘中误跑写死动态 bar（+3.0bp 不可自愈案）→ 重算值覆盖
+        rows, _ = ump.compute_premiums(CLOSES_990, [], fixed_nav=100.0)
+        bad = [dict(r, prem_bp=r["prem_bp"] + 300.0) for r in rows]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ump.upsert_premiums(root, ump.PREM_511990_SERIES, ump.NAME_511990,
+                                "mootdx+nav100anchor", bad)
+            with patch("update_money_etf_premium.log") as fake_log:
+                ump.upsert_premiums(root, ump.PREM_511990_SERIES,
+                                    ump.NAME_511990, "mootdx+nav100anchor",
+                                    rows, repair=True)
+                fixed = ump.show_series(root, ump.PREM_511990_SERIES)
+                logged = [str(c.args[0]) for c in fake_log.call_args_list]
+        self.assertEqual(len(fixed), 2)  # 覆盖不增行
+        self.assertEqual([r["value"] for r in fixed],
+                         [r["prem_bp"] for r in rows])  # 坏值被重算值替换
+        self.assertTrue(any("Repair" in ln and "覆盖写 2 行" in ln
+                            for ln in logged), logged)
+
+    def test_update_511990_repair_skips_intraday_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("update_money_etf_premium._mootdx_bars",
+                      return_value=CLOSES_990) as fake_bars:
+            ump.update_511990(Path(tmp), days=30, repair=True)
+        self.assertFalse(fake_bars.call_args.kwargs["intraday_gate"])
+
+
+class _FakeFrame:
+    """_mootdx_bars 消费的 DataFrame 最小面（columns/reset_index/len/切片/to_dict）。"""
+
+    def __init__(self, records: list[dict]):
+        self.columns = list(records[0].keys())
+        self._records = records
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+    def __getitem__(self, key: str) -> list:
+        return [r[key] for r in self._records]
+
+    def to_dict(self, orient: str | None = None) -> list[dict]:
+        return list(self._records)
+
+    def reset_index(self, drop: bool = False) -> "_FakeFrame":
+        return self
+
+
+class IntradayGateTests(unittest.TestCase):
+    """I-6 盘中闸门（Q-20261128-03 ①）：末根=今日且北京 <15:05 丢弃末根——
+    动态 bar 当收盘写死=永久假读数（2026-11-28 评审 I-6 实测 +3.0bp）。"""
+
+    @staticmethod
+    def _rows(last_date: str) -> list[dict]:
+        return [{"date": "2026-11-25", "close": 100.0},
+                {"date": "2026-11-26", "close": 100.0},
+                {"date": last_date, "close": 100.5}]
+
+    def test_intraday_tail_dropped(self) -> None:
+        from datetime import datetime
+        out = ump._drop_intraday_tail(self._rows("2026-11-27"),
+                                      datetime(2026, 11, 27, 10, 0), "511990")
+        self.assertEqual([r["date"] for r in out], ["2026-11-25", "2026-11-26"])
+
+    def test_tail_kept_at_cutover_boundary(self) -> None:
+        # 恰等 15:05 边界（I-11 族）：<15:05 才丢，>= 保留
+        from datetime import datetime
+        out = ump._drop_intraday_tail(self._rows("2026-11-27"),
+                                      datetime(2026, 11, 27, 15, 5), "511990")
+        self.assertEqual(len(out), 3)
+
+    def test_tail_kept_when_last_bar_not_today(self) -> None:
+        # 周末/盘后回补：末根非今日不误伤
+        from datetime import datetime
+        out = ump._drop_intraday_tail(self._rows("2026-11-25"),
+                                      datetime(2026, 11, 27, 10, 0), "511880")
+        self.assertEqual(len(out), 3)
+
+    def test_gate_off_when_now_none(self) -> None:
+        # now=None 语义=闸门关（--force 路径不经过本函数判时钟）
+        out = ump._drop_intraday_tail(self._rows("2026-11-27"), None, "511990")
+        self.assertEqual(len(out), 3)
+
+    def test_mootdx_bars_wires_gate(self) -> None:
+        from datetime import datetime
+        frame = _FakeFrame([{"datetime": "2026-11-26", "close": 100.0},
+                            {"datetime": "2026-11-27", "close": 100.5}])
+        with patch("update_money_etf_premium._mootdx_call", return_value=frame):
+            out = ump._mootdx_bars("511990", offset=90,
+                                   now=datetime(2026, 11, 27, 10, 0))
+        self.assertEqual([r["date"] for r in out], ["2026-11-26"])
+
+    def test_mootdx_bars_gate_off_flag(self) -> None:
+        from datetime import datetime
+        frame = _FakeFrame([{"datetime": "2026-11-26", "close": 100.0},
+                            {"datetime": "2026-11-27", "close": 100.5}])
+        with patch("update_money_etf_premium._mootdx_call", return_value=frame):
+            out = ump._mootdx_bars("511990", offset=90,
+                                   now=datetime(2026, 11, 27, 10, 0),
+                                   intraday_gate=False)
+        self.assertEqual(len(out), 2)
+
 
 class NavFallbackTests(unittest.TestCase):
     def test_auto_fallback_to_lsjz_marks_real_source(self) -> None:
@@ -733,11 +836,11 @@ class StateTests(unittest.TestCase):
 
 
 class ClassifyTests(unittest.TestCase):
-    def _state(self, *, triggered=True, index=None, shibor=None, reason="",
-               silent=False, sample_ok=True):
+    def _state(self, *, triggered=True, index=None, shibor=None, cn10y=None,
+               reason="", silent=False, sample_ok=True):
         return {"triggered": triggered, "silent": silent, "reason": reason,
                 "sample_ok": sample_ok,
-                "index": index, "shibor": shibor,
+                "index": index, "shibor": shibor, "cn10y": cn10y,
                 "rows_880": [], "rows_990": [], "n_rows_880": 2,
                 "asof": "2026-11-26", "today": "2026-11-27",
                 "poisoned_recent": []}
@@ -807,6 +910,56 @@ class ClassifyTests(unittest.TestCase):
         text = ump.classify_state(self._state(
             index={"date": "2026-11-26", "chg_pct": -0.5}, shibor=None))
         self.assertIn("risk-off", text)
+
+    # ---- #14 债跌要素（Q-20261128-03 ③）：risk-off 三件套第三腿 ----
+    def test_risk_off_bond_fall_at_threshold(self) -> None:
+        # 恰等边界（I-11 族）：10Y 单日上行 ≥+3bp → risk-off（上证/Shibor 缺也判）
+        text = ump.classify_state(self._state(
+            index=None, shibor=None,
+            cn10y={"date": "2026-11-26", "value_pct": 1.6, "chg_bp": 3.0}))
+        self.assertIn("risk-off", text)
+        self.assertIn("10Y 国债", text)
+        self.assertIn("2026-11-26", text)  # B-M5 同款：日期真渲染非摆设
+        self.assertIn("+3.0bp", text)
+
+    def test_cn10y_just_below_threshold_not_risk_off(self) -> None:
+        text = ump.classify_state(self._state(
+            index=None, shibor=None,
+            cn10y={"date": "2026-11-26", "value_pct": 1.6, "chg_bp": 2.9}))
+        self.assertIn("方向不明", text)
+
+    def test_cn10y_down_is_not_risk_off(self) -> None:
+        # 收益率下行=债涨，不进 risk-off（方向单一性）
+        text = ump.classify_state(self._state(
+            index=None, shibor=None,
+            cn10y={"date": "2026-11-26", "value_pct": 1.6, "chg_bp": -5.0}))
+        self.assertIn("方向不明", text)
+
+    def test_cn10y_missing_line(self) -> None:
+        text = ump.classify_state(self._state(
+            index={"date": "2026-11-26", "chg_pct": 0.2}, shibor=None,
+            cn10y=None))
+        self.assertIn("10Y 国债读数缺", text)  # 缺第三语境不炸渲染路径
+
+    def test_cn10y_move_reads_local_series(self) -> None:
+        # cn-10y-treasury 值单位 % → Δ×100=bp（与 Shibor 同形返回）
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for d, v in (("2026-11-26", 1.5912), ("2026-11-27", 1.5972)):
+                append_record(root, series="cn-10y-treasury", name="cn10y",
+                              date=d, value=v, unit="%", source="test")
+            out = ump._cn10y_move(root)
+        self.assertEqual(out["date"], "2026-11-27")
+        self.assertEqual(out["chg_bp"], 0.6)  # (1.5972-1.5912)×100
+
+    def test_cn10y_move_stale_gate(self) -> None:
+        # A-M9 同款：缺 asof 行且超 CONTEXT_MAX_STALE_DAYS → 语境缺（None）
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for d, v in (("2026-11-13", 1.60), ("2026-11-14", 1.61)):
+                append_record(root, series="cn-10y-treasury", name="cn10y",
+                              date=d, value=v, unit="%", source="test")
+            self.assertIsNone(ump._cn10y_move(root, asof="2026-11-27"))
 
     def test_index_just_above_minus_half_not_risk_off(self) -> None:
         text = ump.classify_state(self._state(
@@ -1072,7 +1225,7 @@ class ReportIntegrationTests(unittest.TestCase):
         from datetime import date as _date, timedelta as _td
         with tempfile.TemporaryDirectory() as tmp, \
                 patch("update_money_etf_premium._mootdx_bars",
-                      side_effect=lambda code, offset:
+                      side_effect=lambda code, offset, **kwargs:
                           closes if code == "511880" else CLOSES_990), \
                 patch("update_money_etf_premium.requests.get",
                       return_value=_pingzhong_response(
@@ -1087,7 +1240,7 @@ class ReportIntegrationTests(unittest.TestCase):
 
 class MainTests(unittest.TestCase):
     def test_main_ok_records_sources_and_ledger(self) -> None:
-        def bars(code, offset):
+        def bars(code, offset, **kwargs):  # I-6 起新增 intraday_gate kwarg
             return CLOSES_880 if code == "511880" else CLOSES_990
 
         with tempfile.TemporaryDirectory() as tmp, \
@@ -1112,7 +1265,7 @@ class MainTests(unittest.TestCase):
         self.assertTrue(closes[0]["run_id"].endswith("-batch-money-etf"))
 
     def test_main_nonzero_when_primary_fails_second_leg_warns_only(self) -> None:
-        def bars(code, offset):
+        def bars(code, offset, **kwargs):  # I-6 起新增 intraday_gate kwarg
             if code == "511880":
                 raise RuntimeError("mootdx down")
             return CLOSES_990
@@ -1136,7 +1289,7 @@ class MainTests(unittest.TestCase):
     def test_main_zero_when_second_leg_fails_only(self) -> None:
         # B-I8②/M164：第二腿失败在 data-close missing 留痕（原只断言退出码，
         # 删 :615 的 missing.append 变异全量绿）；A-M2：reason 带补数命令
-        def bars(code, offset):
+        def bars(code, offset, **kwargs):  # I-6 起新增 intraday_gate kwarg
             if code == "511990":
                 raise RuntimeError("mootdx down")
             return CLOSES_880
@@ -1162,7 +1315,7 @@ class MainTests(unittest.TestCase):
         closes = list(CLOSES_880) + [
             {"date": "2026-01-05", "close": 100.05},
             {"date": "2026-01-06", "close": 100.06}]
-        def bars(code, offset):
+        def bars(code, offset, **kwargs):  # I-6 起新增 intraday_gate kwarg
             return closes if code == "511880" else CLOSES_990
 
         with tempfile.TemporaryDirectory() as tmp, \
@@ -1182,12 +1335,13 @@ class MainTests(unittest.TestCase):
         # S6/M8：腿内中途失败时，已写入行的 source 仍进 sources_used
         real_upsert = ump.upsert_premiums
 
-        def flaky_upsert(data_root, series, name, source, rows, sink=None):
+        def flaky_upsert(data_root, series, name, source, rows, sink=None,
+                         repair=False):
             real_upsert(data_root, series=series, name=name, source=source,
                         rows=rows[:1], sink=sink)
             raise RuntimeError("mid-leg boom")
 
-        def bars(code, offset):
+        def bars(code, offset, **kwargs):  # I-6 起新增 intraday_gate kwarg
             return CLOSES_880 if code == "511880" else CLOSES_990
 
         with tempfile.TemporaryDirectory() as tmp, \
@@ -1212,7 +1366,7 @@ class MainTests(unittest.TestCase):
         closes = list(CLOSES_880) + [{"date": "2026-01-05", "close": 97.50}]
         navs = NAVS_880 + [{"date": "2026-01-05", "nav": 100.0}]
 
-        def bars(code, offset):
+        def bars(code, offset, **kwargs):  # I-6 起新增 intraday_gate kwarg
             return closes if code == "511880" else CLOSES_990
 
         with tempfile.TemporaryDirectory() as tmp, \
@@ -1243,12 +1397,13 @@ class MainTests(unittest.TestCase):
         closes = list(CLOSES_880) + [{"date": "2026-01-05", "close": 97.50}]
         navs = NAVS_880 + [{"date": "2026-01-05", "nav": 100.0}]
 
-        def flaky_upsert(data_root, series, name, source, rows, sink=None):
+        def flaky_upsert(data_root, series, name, source, rows, sink=None,
+                         repair=False):
             real_upsert(data_root, series=series, name=name, source=source,
                         rows=rows[:1], sink=sink)
             raise RuntimeError("mid-leg boom")
 
-        def bars(code, offset):
+        def bars(code, offset, **kwargs):  # I-6 起新增 intraday_gate kwarg
             return closes if code == "511880" else CLOSES_990
 
         with tempfile.TemporaryDirectory() as tmp, \

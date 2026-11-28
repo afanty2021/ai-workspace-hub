@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +13,10 @@ from _test_paths import REPO_ROOT  # noqa: F401
 
 import market_data_io as mio  # noqa: E402
 import save_custom_data as scd  # noqa: E402
+
+# 无 fcntl 平台（Windows CI）降级无锁（单写者假设），并发防护按设计不存在
+# （run_archive 测试同款 skipif 口径）
+_NO_FLOCK = getattr(scd, "fcntl", None) is None
 
 
 class CustomSeriesTests(unittest.TestCase):
@@ -137,6 +142,61 @@ class CliTests(unittest.TestCase):
         argv = ["csv-import", "--series", "BAD/NAME", "--file", str(csv)]
         with patch.object(mio, "resolve_data_root", return_value=self.root):
             self.assertEqual(scd.main(argv), 1)
+
+
+@unittest.skipIf(_NO_FLOCK,
+                 "无 fcntl 平台降级无锁（单写者假设），并发防护按设计不存在")
+class SeriesLockTests(unittest.TestCase):
+    """#33（Q-20261128-03 ④）：append_record 读-改-写收进序列级 flock。
+
+    A 席五轮实证：两进程并发各写 300 行实存 ~305（锁外 check-then-write
+    竞态=后写者整文件覆盖前者）。锁文件=custom/.locks/{series}.lock，独立
+    于序列文件（序列写入走 tmp+replace 换 inode，锁文件永不替换）。"""
+
+    def test_concurrent_appends_no_lost_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            n_threads, per_thread = 4, 25
+
+            def worker(k: int) -> None:
+                for i in range(per_thread):
+                    scd.append_record(root, series="lock-demo", name="ld",
+                                      date=f"2026-{k + 1:02d}-{i + 1:02d}",
+                                      value=float(k * 100 + i), unit="bp",
+                                      source="t")
+
+            threads = [threading.Thread(target=worker, args=(k,))
+                       for k in range(n_threads)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            rows = scd.show_series(root, "lock-demo")
+            self.assertEqual(len(rows), n_threads * per_thread,
+                             "并发 append 丢行=锁未生效（#33 病灶复现）")
+            self.assertEqual(
+                len({r["date"] for r in rows}), n_threads * per_thread)
+
+    def test_lock_file_lives_in_dedicated_locks_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scd.append_record(root, series="lock-demo", name="ld",
+                              date="2026-01-01", value=1.0, unit="bp",
+                              source="t")
+            self.assertTrue((root / "custom" / ".locks" / "lock-demo.lock").exists())
+            # 序列目录不混入锁文件残留（*.jsonl 通配消费方不受影响）
+            self.assertNotIn(".locks", [p.name for p in (root / "custom").glob("*.jsonl")])
+
+    def test_overwrite_rejection_inside_lock_still_raises(self) -> None:
+        # 重复 (series,date) 拒绝语义在锁内保持（异常穿透 contextmanager 不破坏解锁）
+        kwargs = dict(series="lock-demo", name="ld", date="2026-01-01",
+                      value=1.0, unit="bp", source="t")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scd.append_record(root, **kwargs)
+            with self.assertRaises(ValueError):
+                scd.append_record(root, **dict(kwargs, value=2.0))
+            self.assertEqual(len(scd.show_series(root, "lock-demo")), 1)
 
 
 if __name__ == "__main__":

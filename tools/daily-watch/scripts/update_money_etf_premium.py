@@ -29,12 +29,16 @@
   基准错位弃行（可见不静默）——除权窗本就触发静默、append-only 下假读数
   永久不可撤，显式缺行是更安全的失败模式。
 - 511990 华宝添益（**固定净值型**，原 511988 已换码）：溢价率 = 收盘 ÷ 100
-  （固定净值锚近似）。**天天基金 lsjz/fundmobapi 对固定净值型货基的 DWJZ
+  （固定净值锚）。**天天基金 lsjz/fundmobapi 对固定净值型货基的 DWJZ
   字段返回万份收益（~0.26 元≈年化 0.95%）非单位净值**——不得跨基金复用
-  解析；100 锚偏差 = 真实净值对 100 的偏离，全存量 26 个月溢价中位 +0.1bp
-  ⇒ 系统性锚偏差 ≤0.1bp 量级、与噪声同量级（2026-11-28 评审 I-8 修：原引
-  「11 月收盘 99.992~100.012」量的是溢价本身非净值偏离，论据作废）；
-  511990 真净值接口核实=待验证项，登记 review-queue Q-20261128-02。
+  解析；100 锚偏差 = 真实净值对 100 的偏离，2026-11-29 核实（Q-20261128-02
+  done）：tushare fund_nav 511990.SH 全史 3953 个披露日（2012-12-27~
+  2026-06-12，止于 tushare ~5.5 个月滞后）unit_nav 恒 1.0000（4 位小数
+  精度）——份额净值结构性钉死 1.0000=每百份 100.0000，收益以分红流出
+  净值（adj_nav 10000→13893、年化 ~2.5% 复现同口径），锚偏差上界=舍入
+  精度 ±0.5bp，结构性成立非近似，**无需改双源净值链**；全存量 26 个月
+  溢价中位 +0.1bp 与噪声同量级（2026-11-28 评审 I-8 修：原引「11 月收盘
+  99.992~100.012」量的是溢价本身非净值偏离，论据作废）。
 - 触发线（量具纪律：标定窗 2025-06~2026-11 基线 P5=-0.8bp/P95=+2.8bp、样本内
   从未出现，阈值与标定窗分离留待验证期检验）：**连续 2 个交易日 < -5bp 且
   双基金同向**（两行须相邻交易日，K6——中间缺行拼接不判触发）；
@@ -49,13 +53,19 @@ note 无法逐位复算的病灶；除权修复行加 exdiv-repair 标记并另�
 披露净值，修复前假溢价可精确重放）。幂等 skip 同 (series,date)。
 
 性质标注联动（零网络，只读本地）：上证指数日涨跌（data/index/series/
-000001.jsonl）+ Shibor 1W 日变动（data/custom/shibor-1w.jsonl）。**语境行
-= 与 asof（读数日）同日的行及其前一行**——2026-11-28 评审 C2 修根：原取
-序列末两行，净值 T+1 滞后下语境比读数日新一个交易日（11-27 实测 +3.73%
-vs 对齐 +0.01%，三分支翻转率 60.3%），方向标签可被次日行情改写：
-- 触发 + 股指跌 ≥0.5% 或 Shibor 上行 ≥3bp → risk-off 挤赎嫌疑（非做多）；
+000001.jsonl）+ Shibor 1W 日变动（data/custom/shibor-1w.jsonl）+ 中国 10Y
+国债收益率日变动（data/custom/cn-10y-treasury.jsonl，#14 债跌要素
+Q-20261128-03 ③）。**语境行 = 与 asof（读数日）同日的行及其前一行**
+——2026-11-28 评审 C2 修根：原取序列末两行，净值 T+1 滞后下语境比读数日
+新一个交易日（11-27 实测 +3.73% vs 对齐 +0.01%，三分支翻转率 60.3%），
+方向标签可被次日行情改写：
+- 触发 + 股指跌 ≥0.5% 或 Shibor 上行 ≥3bp 或 10Y 上行 ≥+3bp（#14 预注册，
+  2016-12 三件套第三腿）→ risk-off 挤赎嫌疑（非做多）；
 - 触发 + 股指涨 ≥0.5% 且 Shibor 变动 ≤+1bp → risk-on 卖货基买股嫌疑；
 - 其余 → 方向不明（人工复核）。均为「嫌疑/待归因」级，不裁决。
+盘中闸门（I-6）：末根=今日且北京时间 <15:05 丢弃末根（动态 bar 当收盘写死
+=永久假读数）；--force=修复通道（跳闸门+同 (series,date) 覆盖写+申报，
+update_market_series --force 同款）。
 """
 
 from __future__ import annotations
@@ -66,6 +76,7 @@ import math
 import re
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -85,7 +96,7 @@ PREM_511990_SERIES = "cn-money-etf-prem-511990"
 NAME_511880 = "银华日利ETF(511880)场内溢价率（bp，vs 单位净值）"
 NAME_511990 = "华宝添益ETF(511990)场内溢价率（bp，vs 100元固定净值锚）"
 
-NAV_511990_ANCHOR = 100.0  # 固定净值型锚（系统性偏差 ≤0.1bp 量级，见 docstring）
+NAV_511990_ANCHOR = 100.0  # 固定净值型锚（结构实证：份额净值 3953 日恒 1.0000、偏差上界 ±0.5bp，见 docstring）
 ALERT_THRESH_BP = -5.0     # 连续 2 日 < -5bp 且双基金同向才触发（标定窗内未出现）
 CONSEC_DAYS = 2
 POISON_PREM_BP = 200.0     # 未修复行 |溢价| 超 ±200bp = 口径断裂行，弃用但必可见（C1 修根：
@@ -99,6 +110,14 @@ EXDIV_ADJUST_WINDOW = 2    # A-I1 F-D：标签日后 ≤2 个交易日价仍未�
 TRIGGER_MAX_DAY_GAP = 14   # K6：触发窗两行必须相邻交易日——连续交易日的日历
                            # gap 实测最长 11 天（春节+周末，2026-02-13→02-24），
                            # 超过 14=中间缺行拼接，不判触发（missing）
+CN10Y_RISKOFF_UP_BP = 3.0  # #14 债跌要素预注册阈值（2026-11-29）：cn-10y 单日
+                           # 上行 ≥+3bp 判「债跌」（收益率上行=债价跌，2016-12
+                           # 三件套第三腿）。取据=本地标定窗 2024-12-24~
+                           # 2026-11-27 共 477 个交易日日变动分布：|Δ| P90=2.42/
+                           # P95=3.35/P99=6.40bp，上行 ≥+3bp 仅 17 天（3.6%）
+                           # ——3bp≈P95 尾部、与 Shibor risk-off 阈值（≥+3bp）
+                           # 同族对齐；限制=标定窗未含 2016-12 极端段，如遇
+                           # 持续债灾再评估
 EXDIV_MARK = "exdiv-repair"
 EXDIV_MIN_DROP_RATIO = 0.0005  # 净值回落 ≥0.05% 才算除权（I-7：下修 ~1e-5 量级
                                # 是数据修订，误标 exdiv 可毒化真触发）
@@ -115,13 +134,46 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 
-def _mootdx_bars(code: str, offset: int) -> list[dict[str, Any]]:
+INTRADAY_CUTOVER = "15:05"  # Asia/Shanghai；A 股 15:00 收盘+5 分钟落库余量
+CN_TZ = "Asia/Shanghai"  # I-6：盘中闸门按北京时间判（服务器时区无关）
+
+
+def _now_cn() -> datetime:
+    """北京时间当前时刻（I-6 盘中闸门判据；测试注入用 _mootdx_bars(now=)）。"""
+    from zoneinfo import ZoneInfo
+
+    return datetime.now(ZoneInfo(CN_TZ))
+
+
+def _drop_intraday_tail(rows: list[dict[str, Any]], now: datetime | None,
+                        code: str) -> list[dict[str, Any]]:
+    """I-6 盘中闸门：末根=今日且 <15:05 → 丢弃末根（动态 bar 当收盘写死=
+    永久假读数，2026-11-28 评审 I-6 实测 +3.0bp 不可自愈）。now=None 取
+    当前北京时间；--force 跳过本闸（修复通道，调用方 main 控制）。"""
+    if not rows or now is None:
+        return rows
+    today = now.strftime("%Y-%m-%d")
+    if rows[-1]["date"] != today:
+        return rows
+    hhmm = now.strftime("%H:%M")
+    if hhmm >= INTRADAY_CUTOVER:
+        return rows
+    log(f"Warning: {code} 末根 {today} 为盘中动态 bar（北京 {hhmm} < "
+        f"{INTRADAY_CUTOVER} 收盘确认线）→ 丢弃末根不落盘；确需盘中拉取"
+        "（历史回补等）用 --force 跳过本闸")
+    return rows[:-1]
+
+
+def _mootdx_bars(code: str, offset: int, *, now: datetime | None = None,
+                 intraday_gate: bool = True) -> list[dict[str, Any]]:
     """mootdx 日线 → [{date, close}] 正序（日期升序）。
 
     经 _mootdx_call 走统一「失败弃用服务器再抛」路径（spec §3：update/query
     类脚本禁直调 client.bars——直调会把掉线后的坏 client 留给第二腿复用，
     2026-11-28 评审 M2）。offset 上限 800=mootdx 单次拉取上限，超出截断并
-    记 warning（原实现超限行为未定义）。"""
+    记 warning（原实现超限行为未定义）。
+    I-6 盘中闸门：末根=今日且北京时间 <15:05 丢弃末根（动态 bar 当收盘写死
+    =永久假读数）；--force 重拉（修复通道）intraday_gate=False 跳过。"""
     if offset > 800:
         log(f"Warning: mootdx offset {offset} 超单次上限 800，按 800 拉"
             "（--days 过大时窗头缺行，分次拉或缩窗）")
@@ -135,7 +187,9 @@ def _mootdx_bars(code: str, offset: int) -> list[dict[str, Any]]:
     rows = [{"date": d, "close": float(r["close"])}
             for d, r in zip(dates, df.to_dict("records"))]
     rows.sort(key=lambda r: r["date"])
-    return rows
+    if not intraday_gate:  # --force 修复通道：显式跳过盘中闸门
+        return rows
+    return _drop_intraday_tail(rows, now if now is not None else _now_cn(), code)
 
 
 def _to_dates(series) -> list[Any]:
@@ -341,14 +395,22 @@ def warn_diag(series: str, diag: dict[str, list],
 
 def upsert_premiums(data_root: Path, series: str, name: str, source: str,
                     rows: list[dict[str, Any]],
-                    sink: list[tuple[Path, str]] | None = None) -> dict[str, int]:
+                    sink: list[tuple[Path, str]] | None = None,
+                    repair: bool = False) -> dict[str, int]:
+    """repair=True（--force 修复通道）：同 (series,date) 覆盖写——盘中误跑
+    写死的动态 bar 用同命令重跑覆盖修复（I-6，Q-20261128-03；与
+    update_market_series --force→repair 同款语义）。覆盖申报=log 逐日点名。"""
     stats = {"imported": 0, "skipped": 0}
+    repaired_dates: list[str] = []
     for row in rows:
         try:
             path = append_record(data_root, series=series, name=name,
                                  date=row["date"], value=row["prem_bp"],
-                                 unit="bp", source=source, note=row["note"])
+                                 unit="bp", source=source, note=row["note"],
+                                 overwrite=repair)
             stats["imported"] += 1
+            if repair:
+                repaired_dates.append(row["date"])
             if sink is not None:
                 sink.append((path, row["date"]))
         except ValueError as exc:
@@ -357,13 +419,17 @@ def upsert_premiums(data_root: Path, series: str, name: str, source: str,
             else:
                 raise
     log(f"{series}[{source}]: {stats}")
+    if repaired_dates:
+        log(f"Repair: {series} --force 覆盖写 {len(repaired_dates)} 行"
+            f"（申报: {'/'.join(repaired_dates[-10:])}）——原值被重算值替换")
     return stats
 
 
 def update_511880(data_root: Path, *, days: int,
                   sink: list[tuple[Path, str]] | None = None,
                   used_sources: set[str] | None = None,
-                  poison_sink: list[dict[str, Any]] | None = None
+                  poison_sink: list[dict[str, Any]] | None = None,
+                  repair: bool = False
                   ) -> dict[str, Any]:
     """银华日利：净值链 auto（pingzhongdata→lsjz）+ mootdx 收盘 → 溢价落盘。
 
@@ -372,8 +438,10 @@ def update_511880(data_root: Path, *, days: int,
     （41–59/61–79/81–99…）头段缺行（余量 0 或负），缺净值行在 compute 层
     即成可见 nav_missing。
     A-I1 F-A：净值过滤 cutoff 时多带一行窗前净值——首拉窗头恰为除权标签日
-    时修复判据（需前一日净值）同样可用，不再产出无标记假溢价行。"""
-    closes = _mootdx_bars(FUND_511880, offset=max(days + 40, 80))
+    时修复判据（需前一日净值）同样可用，不再产出无标记假溢价行。
+    repair=True（--force）：跳过盘中闸门+同 (series,date) 覆盖写（I-6 修复通道）。"""
+    closes = _mootdx_bars(FUND_511880, offset=max(days + 40, 80),
+                          intraday_gate=not repair)
     cutoff = closes[0]["date"]
     navs: list[dict[str, Any]] = []
     used_source = ""
@@ -411,7 +479,7 @@ def update_511880(data_root: Path, *, days: int,
     leg_sink: list[tuple[Path, str]] = []
     try:
         stats = upsert_premiums(data_root, PREM_511880_SERIES, NAME_511880,
-                                source_tag, rows, sink=leg_sink)
+                                source_tag, rows, sink=leg_sink, repair=repair)
     finally:
         if sink is not None:
             sink.extend(leg_sink)
@@ -426,10 +494,13 @@ def update_511880(data_root: Path, *, days: int,
 def update_511990(data_root: Path, *, days: int,
                   sink: list[tuple[Path, str]] | None = None,
                   used_sources: set[str] | None = None,
-                  poison_sink: list[dict[str, Any]] | None = None
+                  poison_sink: list[dict[str, Any]] | None = None,
+                  repair: bool = False
                   ) -> dict[str, Any]:
-    """华宝添益：mootdx 收盘 ÷ 100 固定净值锚 → 溢价落盘（降级语义=告警不阻塞）。"""
-    closes = _mootdx_bars(FUND_511990, offset=max(days + 40, 80))
+    """华宝添益：mootdx 收盘 ÷ 100 固定净值锚 → 溢价落盘（降级语义=告警不阻塞）。
+    repair=True（--force）：跳过盘中闸门+覆盖写（I-6 修复通道，同 511880 腿）。"""
+    closes = _mootdx_bars(FUND_511990, offset=max(days + 40, 80),
+                          intraday_gate=not repair)
     rows, diag = compute_premiums(closes, [], fixed_nav=NAV_511990_ANCHOR)
     if poison_sink is not None:
         poison_sink.extend(dict(p, series=PREM_511990_SERIES)
@@ -439,7 +510,8 @@ def update_511990(data_root: Path, *, days: int,
     leg_sink: list[tuple[Path, str]] = []
     try:
         stats = upsert_premiums(data_root, PREM_511990_SERIES, NAME_511990,
-                                "mootdx+nav100anchor", rows, sink=leg_sink)
+                                "mootdx+nav100anchor", rows, sink=leg_sink,
+                                repair=repair)
     finally:
         if sink is not None:
             sink.extend(leg_sink)
@@ -496,6 +568,27 @@ def _shibor_1w_move(data_root: Path, asof: str | None = None
     """Shibor 1W 日变动 bp（零网络；语境锚=asof，同 _index_daily_chg C2 口径；
     A-M9 陈旧闸同款）。#12 下半：读 SHIBOR_CONTEXT_TAIL 行不再整读全文件。"""
     rows = [r for r in (_read_series(data_root, "shibor-1w",
+                                     tail=SHIBOR_CONTEXT_TAIL) or [])
+            if not asof or str(r.get("date", "")) <= asof]
+    if rows and asof and _calendar_gap_days(str(rows[-1].get("date")), asof) \
+            > CONTEXT_MAX_STALE_DAYS:
+        return None
+    if len(rows) < 2:
+        return None
+    try:
+        prev, last = float(rows[-2]["value"]), float(rows[-1]["value"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return {"date": rows[-1].get("date"), "value_pct": last,
+            "chg_bp": round((last - prev) * 100.0, 1)}
+
+
+def _cn10y_move(data_root: Path, asof: str | None = None
+                ) -> dict[str, Any] | None:
+    """中国 10Y 国债收益率日变动 bp（零网络；cn-10y-treasury 序列值单位 %，
+    Δ×100=bp；语境锚=asof+陈旧闸同 _shibor_1w_move 口径）。#14 债跌要素：
+    收益率上行=债价跌，2016-12 三件套第三腿。"""
+    rows = [r for r in (_read_series(data_root, "cn-10y-treasury",
                                      tail=SHIBOR_CONTEXT_TAIL) or [])
             if not asof or str(r.get("date", "")) <= asof]
     if rows and asof and _calendar_gap_days(str(rows[-1].get("date")), asof) \
@@ -638,17 +731,20 @@ def money_etf_state(data_root: Path, today: str | None = None) -> dict[str, Any]
         "poisoned_recent": _read_poison_sidecar(data_root, today or asof),
         "index": _index_daily_chg(data_root, asof=asof),
         "shibor": _shibor_1w_move(data_root, asof=asof),
+        "cn10y": _cn10y_move(data_root, asof=asof),
         "today": today,
     }
 
 
 def classify_state(state: dict[str, Any]) -> str:
-    """触发时的性质标注（嫌疑级，联动股指/Shibor；不触发返回常规文案）。
+    """触发时的性质标注（嫌疑级，联动股指/Shibor/10Y 国债；不触发返回常规文案）。
 
     基线/触发线文案一律由常量拼装（2026-11-28 评审 M10：原写死在文案与
     常量脱钩）。「样本不足/序列空/对齐缺行/触发窗不连续」按 object-model 词表
     落 missing（该查没查成 ≠ 未触发，M13）；A-M2：归类吃 state["sample_ok"]
-    结构化字段，不再吃 reason 子串——改一个词不再回退。"""
+    结构化字段，不再吃 reason 子串——改一个词不再回退。
+    #14（Q-20261128-03 ③）：risk-off 补「债跌」要素（cn-10y 单日上行
+    ≥+CN10Y_RISKOFF_UP_BP bp，2016-12 三件套第三腿；阈值预注册见常量注释）。"""
     if not state["triggered"]:
         if state["silent"]:
             return f"静默：{state['reason']}"
@@ -661,19 +757,24 @@ def classify_state(state: dict[str, Any]) -> str:
                 f"<{ALERT_THRESH_BP:g}bp且双基金同向）")
     index = state.get("index")
     shibor = state.get("shibor")
+    cn10y = state.get("cn10y")
     index_chg = index["chg_pct"] if index else None
     shibor_d = shibor["chg_bp"] if shibor else None
+    cn10y_d = cn10y["chg_bp"] if cn10y else None
     risk_off = (index_chg is not None and index_chg <= -0.5) or \
-               (shibor_d is not None and shibor_d >= 3.0)
+               (shibor_d is not None and shibor_d >= 3.0) or \
+               (cn10y_d is not None and cn10y_d >= CN10Y_RISKOFF_UP_BP)
     risk_on = (index_chg is not None and index_chg >= 0.5) and \
               (shibor_d is not None and shibor_d <= 1.0)
     ctx = (f"上证{index_chg:+.2f}%（{index['date']}）"
            if index else "上证读数缺") + \
           (f"；Shibor 1W {shibor['value_pct']:.3f}%（{shibor_d:+.1f}bp，"
-           f"{shibor['date']}）" if shibor else "；Shibor 读数缺")
+           f"{shibor['date']}）" if shibor else "；Shibor 读数缺") + \
+          (f"；10Y 国债 {cn10y['value_pct']:.3f}%（{cn10y_d:+.1f}bp，"
+           f"{cn10y['date']}）" if cn10y else "；10Y 国债读数缺")
     if risk_off:
-        return (f"⚠️ 触发，{ctx} → risk-off 挤赎嫌疑（2016-12 型：货基遭赎回应对"
-                "流动性紧张，非做多信号）——人工复核")
+        return (f"⚠️ 触发，{ctx} → risk-off 挤赎嫌疑（2016-12 型：股跌/钱荒/"
+                "债跌三件套，货基遭赎回应对流动性紧张，非做多信号）——人工复核")
     if risk_on:
         return (f"⚠️ 触发，{ctx} → risk-on 嫌疑（卖货基腾钱买股）——人工复核")
     return f"⚠️ 触发，{ctx} → 方向不明（语境中性）——人工复核"
@@ -734,6 +835,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--days", type=int, default=60,
                         help="回看 K 线根数（交易日；净值链按根数+40 余量对齐，"
                              "默认 60；首拉/长缺口回补用 --days 500）")
+    parser.add_argument("--force", action="store_true",
+                        help="修复通道（I-6，与 update_market_series --force 同款）："
+                             "跳过盘中闸门（北京 <15:05 丢末根）+解锁同 (series,date) "
+                             "覆盖写并逐日申报。盘中误跑写死的动态 bar 假读数，"
+                             "收盘后用同命令 --force 重跑覆盖修复；普通重拉勿加")
     args = parser.parse_args(argv)
     if not 1 <= args.days <= 800:  # A-M7：负数/0 原静默当最小窗、超大值页数无上界
         parser.error(f"--days 须为 1..800（mootdx 单次拉取上限 800；得到 {args.days}）")
@@ -754,7 +860,8 @@ def main(argv: list[str] | None = None) -> int:
     # missing 条目带补数命令（object-model：missing 必须写 reason+补数，A-M2）。
     try:
         update_511880(data_root, days=args.days, sink=written,
-                      used_sources=used, poison_sink=poisoned_all)
+                      used_sources=used, poison_sink=poisoned_all,
+                      repair=args.force)
     except Exception as exc:  # noqa: BLE001
         fail = True
         missing.append({"item": PREM_511880_SERIES,
@@ -763,7 +870,8 @@ def main(argv: list[str] | None = None) -> int:
         log(f"Warning: 511880 溢价更新失败: {exc}")
     try:
         update_511990(data_root, days=args.days, sink=written,
-                      used_sources=used, poison_sink=poisoned_all)
+                      used_sources=used, poison_sink=poisoned_all,
+                      repair=args.force)
     except Exception as exc:  # noqa: BLE001
         missing.append({"item": PREM_511990_SERIES,
                         "reason": f"{exc}；补数=次日 18:10 自愈或重跑同命令"
@@ -773,8 +881,8 @@ def main(argv: list[str] | None = None) -> int:
         missing.append({"item": str(p.get("series", "")),
                         "reason": f"{p.get('date')} 毒行弃用不落盘"
                                   f"（{p.get('reason', '')}）；补数=人工核查该日"
-                                  "价/净值口径后重跑（现无 --repair 通道，"
-                                  "Q-20261128-03）"})
+                                  "价/净值口径后同命令 --force 重跑覆盖修复"
+                                  "（I-6 修复通道，Q-20261128-03 ①）"})
     close_batch(run_id, written, data_root, sources=sorted(used), missing=missing)
     if poisoned_all:
         _record_poison_sidecar(data_root, poisoned_all, today=_today_iso())

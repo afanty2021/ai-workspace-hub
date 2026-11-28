@@ -7,6 +7,7 @@ date=真实日期（记录/发布日），period=数据所属期（可选）—�
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import json
 import math
@@ -14,7 +15,12 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:  # POSIX 排他锁（#33 并发防护）；Windows 无 fcntl 时降级无锁
+    import fcntl  # （单写者假设，同 run_archive._append 口径）
+except ImportError:  # pragma: no cover - Windows CI
+    fcntl = None
 
 from market_data_io import atomic_write_text
 from mootdx_source import log
@@ -63,6 +69,33 @@ def _validate_series(series: str) -> None:
         raise ValueError(f"series 名只接受 [a-z0-9][a-z0-9-]*（得到 {series!r}）——防路径写穿")
 
 
+@contextlib.contextmanager
+def _series_lock(data_root: Path, series: str) -> Iterator[None]:
+    """序列级跨进程排他锁（#33：append_record 读-改-写非原子，两进程并发各写
+    300 行实存 ~305——整段收进 flock 锁内，消除 check-then-write 竞态）。
+
+    锁文件 = custom/.locks/{series}.lock，独立于序列文件本身：序列写入走
+    tmp+replace（inode 会换），锁文件永不替换，锁粒度=单序列。无 fcntl 平台
+    （Windows）降级无锁（单写者假设，同 run_archive._append 口径）。"""
+    lock_dir = data_root / "custom" / ".locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    path = lock_dir / f"{series}.lock"
+    with path.open("a+", encoding="utf-8") as fh:
+        if fcntl is not None:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            except OSError:  # pragma: no cover - 文件系统不支持 flock（部分网络盘）
+                pass
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:  # pragma: no cover
+                    pass
+
+
 def append_record(data_root: Path, *, series: str, name: str, date: str, value: float,
                   unit: str, source: str, period: str | None = None,
                   note: str | None = None, overwrite: bool = False) -> Path:
@@ -75,21 +108,22 @@ def append_record(data_root: Path, *, series: str, name: str, date: str, value: 
         registry[series] = {"name": name, "unit": unit, "category": "", "description": "",
                             "created_at": datetime.now(timezone.utc).isoformat()}
         _save_registry(data_root, registry)
-    rows = _load_rows(data_root, series)
-    record = {"date": date, "period": period, "value": value, "unit": unit,
-              "source": source, "note": note,
-              "recorded_at": datetime.now(timezone.utc).isoformat()}
-    hit = [i for i, r in enumerate(rows) if r["date"] == date]
-    if hit and not overwrite:
-        raise ValueError(f"{series} 已有 {date} 的记录（value={rows[hit[0]]['value']}）；"
-                         "人工数据不可静默重写，确认后用 --overwrite")
-    if hit:
-        rows[hit[0]] = record
-    else:
-        rows.append(record)
-    rows.sort(key=lambda r: r["date"])
     path = _series_path(data_root, series)
-    atomic_write_text(path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    with _series_lock(data_root, series):  # #33：读-改-写锁内完成，并发不丢行
+        rows = _load_rows(data_root, series)
+        record = {"date": date, "period": period, "value": value, "unit": unit,
+                  "source": source, "note": note,
+                  "recorded_at": datetime.now(timezone.utc).isoformat()}
+        hit = [i for i, r in enumerate(rows) if r["date"] == date]
+        if hit and not overwrite:
+            raise ValueError(f"{series} 已有 {date} 的记录（value={rows[hit[0]]['value']}）；"
+                             "人工数据不可静默重写，确认后用 --overwrite")
+        if hit:
+            rows[hit[0]] = record
+        else:
+            rows.append(record)
+        rows.sort(key=lambda r: r["date"])
+        atomic_write_text(path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
     return path
 
 
