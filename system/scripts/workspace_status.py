@@ -15,6 +15,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 from frontmatter_parse import parse_frontmatter_file  # noqa: E402
+from check_queue_tables import check_file as _check_table_file  # noqa: E402
 
 for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
@@ -55,6 +56,31 @@ def pending_queue_rows(path: Path) -> list[dict[str, str]]:
             continue
         rows.append({"id": cells[0], "type": cells[1], "object": cells[2]})
     return rows
+
+
+def check_queue_table_columns(root: Path) -> dict[str, Any]:
+    """queue 表格列数体检（Q-20261201-05 机械网）：行内未转义竖线数 ≠ 表头即异常。
+
+    GFM 对多余单元格直接丢弃——行被裸竖线切开、或被在行尾追加第二组
+    「来源 | 日期 | 状态」尾巴时，done 状态格会从渲染里消失；而上面的
+    pending_queue_rows 按竖线取末格，同一行会让 pending 静默掉出计数。
+    queue 是 gitignored 本地侧：文件不存在不算异常；读失败按容错口径记一条异常。
+    """
+    path = root / "workspace" / "review-queue.md"
+    if not path.is_file():
+        return {"ok": True, "missing": True, "tables": 0, "rows": 0, "issues": []}
+    try:
+        tables, rows, found = _check_table_file(path)
+    except (OSError, UnicodeDecodeError) as exc:
+        return {"ok": False, "missing": False, "tables": 0, "rows": 0,
+                "issues": [f"{path} 读失败（{exc}）"]}
+    return {
+        "ok": not found,
+        "missing": False,
+        "tables": tables,
+        "rows": rows,
+        "issues": [issue.describe() for issue in found],
+    }
 
 
 _MODULE_NUM_RE = re.compile(r"四模块第\s*([0-9]+(?:\s*[/~]\s*[0-9]+)*)\s*次")
@@ -474,6 +500,18 @@ def collect_status(root: Path) -> dict[str, Any]:
             + "。"
         )
 
+    queue_tables = check_queue_table_columns(root)
+    if not queue_tables["ok"]:
+        shown = queue_tables["issues"][:4]
+        more = len(queue_tables["issues"]) - len(shown)
+        recommendations.append(
+            "queue 表格错列——"
+            + "；".join(shown)
+            + (f"；等共 {more} 行…" if more > 0 else "")
+            + "。行内竖线一律 \\| 转义、状态更新并入既有状态格"
+            + "（python3 system/scripts/check_queue_tables.py 复核）"
+        )
+
     return {
         "workspace": str(root),
         "active_research": active_research,
@@ -497,12 +535,15 @@ def collect_status(root: Path) -> dict[str, Any]:
         },
         "module_number_ledger": ledger,
         "profile_trigger_ledger": trigger_ledger,
+        "queue_table_columns": queue_tables,
         "recommendations": recommendations,
     }
 
 
 def render_text(status: dict[str, Any]) -> str:
     lines = ["AI Workspace Hub 状态", f"工作区：{status['workspace']}", ""]
+    tables = status["queue_table_columns"]
+    tables_state = "无 queue 文件" if tables["missing"] else ("OK" if tables["ok"] else "异常")
     lines.extend(
         [
             f"进行中研究：{len(status['active_research'])}",
@@ -516,6 +557,7 @@ def render_text(status: dict[str, Any]) -> str:
             f"执行股票池：{'READY' if status['watchlist_ready'] else 'MISSING'}",
             f"四模块序号账本：{'OK' if status['module_number_ledger']['ok'] else '异常'}（报告声明 {status['module_number_ledger']['reports_declared']} 序号 / profile {status['module_number_ledger']['profile_rows']} 行）",
             f"观察行触发器对账：{'OK' if status['profile_trigger_ledger']['ok'] else '异常'}（观察行 {status['profile_trigger_ledger']['rows']} / 对账 {status['profile_trigger_ledger']['reconciled']} / 异常 {len(status['profile_trigger_ledger']['issues'])}）",
+            f"queue 表格列数：{tables_state}（{tables['tables']} 表 / {tables['rows']} 行 / 错列 {len(tables['issues'])}）",
             "",
             "建议下一步：",
         ]

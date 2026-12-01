@@ -400,6 +400,7 @@ python3 tools/daily-watch/scripts/check_setup.py
     ├── finance/_meta.json             # 各期 zip hash 台账（零下载探测）
     ├── finance/_raw/*.zip             # gpcw zip 下载缓存；不自动清理，148 期累计 ~700MB，是存储估算外的隐性占用
     ├── custom/{slug}.jsonl + registry.json  # 自定义数值序列（date=记录日, period=所属期）
+    ├── custom/.locks/{series}.lock    # #33 序列级跨进程锁（flock 排他；锁文件独立于序列 inode——序列写入走 tmp+replace 换 inode、锁文件永不替换；无 fcntl 平台降级无锁）
     ├── news/YYYY/MM/DD-{slug}.md      # 新闻原文（frontmatter 含 dedup=URL 规范化 md5）
     ├── .locks/                        # 跨进程目录锁（O_CREAT|O_EXCL 非阻塞，600s 陈旧接管）
     └── .state/                        # 批量完成标记 last_stocks_round/last_sectors_round（交易日闸门读它，与数据文件解耦）

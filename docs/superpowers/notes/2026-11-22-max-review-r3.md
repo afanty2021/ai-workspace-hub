@@ -8,7 +8,7 @@
 
 | # | 级别 | 内容 | 处置 |
 |---|---|---|---|
-| I-1 | Important | `test_changelog_freshness.py` `_SUBJECT=r"^(feat|fix)\("` 只匹配括号形态，`feat:`/`fix:` 冒号写法完全逃逸（本库历史 feat: 25 笔/fix: 24 笔，约占三成）——修根覆盖面「无关键词形态」漏堵，docstring 已知限制未列 | 已修：正则扩 `^(feat|fix)[:(]` + 合成用例 `test_colon_form_flagged`；变异验证（还原旧正则→新用例红） |
+| I-1 | Important | `test_changelog_freshness.py` `_SUBJECT=r"^(feat\|fix)\("` 只匹配括号形态，`feat:`/`fix:` 冒号写法完全逃逸（本库历史 feat: 25 笔/fix: 24 笔，约占三成）——修根覆盖面「无关键词形态」漏堵，docstring 已知限制未列 | 已修：正则扩 `^(feat\|fix)[:(]` + 合成用例 `test_colon_form_flagged`；变异验证（还原旧正则→新用例红） |
 | I-2 | Important | `update_us_liquidity.py` FRED 备份源 `requests.get(FRED_RRP_CSV_URL)` 无 cosd 全量下载 RRPONTSYD（2003 年起 5800+ 行再客户端过滤）——sibling `fetch_market_data.py` 2026-10-31 已修根加 cosd（CHANGELOG 有判例），同族换位形态第 2 次复发，「同一个坑不打第二次补丁」硬规则 | 已修：URL 改 base + `params={"id": "RRPONTSYD", "cosd": start}` 与 sibling 同构；测试断言升级 params 逐键检查；变异验证（删 params→断言红） |
 | M-1 | Minor | `FED_SOURCE_HINT_TERMS` 实为 27 词，a404078 commit message 写「25 词」（纯文案计数漂移，代码行为无误；评审员称 queue:309 亦有此表述——**不属实**，queue 无「25 词」字样，grep 为证） | 记录勘误；commit message 已推送不改历史；测试/文档无「25 词」活引用，代码不动（注释写死词数会成为新漂移点） |
 | M-2 | Minor（**误报**） | 评审员判 profile:150「2026-11-20…经用户当日追认」与 d4fe4c0 commit message「2026-11-22 用户确认」矛盾，建议改「2026-11-22 追认」 | **修法否决**：queue Q-20261119-03 done 单元（第一手记录）三处锚定 11-20 当日追认（「2026-11-20 先行执行当日追认」「2026-11-20 追认后 tagging 10s 完成」），11-20 r3 评审记忆独立佐证「Q-03 同日追认转 done」。真实时间线=11-20 执行+复查 r3+当日追认；11-20 归档断点写于追认前属中间态。错的是 d4fe4c0 commit message 的「2026-11-22」——已推送不改历史，本条即勘误记录。profile 现文正确不动。[verify-reviewer-proposed-fixes] 判例再+1：评审员修法被回源否决 |

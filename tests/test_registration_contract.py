@@ -197,6 +197,17 @@ class NetSelfCheckMetaPinsTests(unittest.TestCase):
             self.assertIn("10Y 单日上行 ≥+3bp", (root / doc).read_text(encoding="utf-8"),
                           f"{doc} 债跌 needle 漂移")
 
+    def test_intraday_cutover_pinned_in_doc_rows(self) -> None:
+        # 2026-12-01 复查 r2（R2-M2，B-I6「四常量入文档行」余项）：盘中闸 15:05
+        # 此前只在代码里——常量与四处同源行各留一份独立字面，单点改任一侧即红
+        import update_money_etf_premium as ump
+        self.assertEqual(ump.INTRADAY_CUTOVER, "15:05")
+        root = Path(__file__).resolve().parents[1]
+        for doc in ("AGENTS.md", "CLAUDE.md", "system/templates/AGENTS.md",
+                    "system/templates/CLAUDE.md", "DATA-SOURCES.md"):
+            self.assertIn("盘中闸门=北京时间 <15:05", (root / doc).read_text(encoding="utf-8"),
+                          f"{doc} 盘中闸 needle 漂移")
+
 
 class FactValueContractTests(unittest.TestCase):
     """关键事实值锁（2026-11-28 评审 I-10，B 席 D08 判例；2026-11-30 评审 B-I6 重构）。
