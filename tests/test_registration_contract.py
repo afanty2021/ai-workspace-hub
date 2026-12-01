@@ -34,6 +34,8 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -57,9 +59,12 @@ _KIND_ENUM_RE = re.compile(r"`kind`\s*[^\s：`]+：`([^`]+)`")
 _SERIES_CONST_RE = re.compile(
     r'^[A-Z][A-Z0-9_]*SERIES\s*=\s*"([a-z0-9][a-z0-9-]*)"', re.M)
 
-# 事实值锁（I-10）：四处同源行所在文件——触发线数值以 ump 常量为真值来源
+# 事实值锁（I-10）：四处同源行所在文件——触发线数值以 ump 常量为真值来源；
+# 2026-11-30 B-I6：skill:133 货币ETF 段（散文行）一并入锁（B 实验 f4：skill 触发线
+# 改 <-3bp 原全绿）。DATA-SOURCES 宏观行数值仍不在锁内（已知限制：f2 族）。
 FACT_VALUE_DOCS = ("AGENTS.md", "CLAUDE.md",
-                   "system/templates/AGENTS.md", "system/templates/CLAUDE.md")
+                   "system/templates/AGENTS.md", "system/templates/CLAUDE.md",
+                   "system/skills/daily-watch.md")
 
 
 class KindEnumContractTests(unittest.TestCase):
@@ -78,26 +83,61 @@ class KindEnumContractTests(unittest.TestCase):
 
 class SeriesRegistrationContractTests(unittest.TestCase):
     def _discovered(self) -> set[str]:
-        names: set[str] = set()
-        for fname in DISCOVERY_SCRIPTS:
-            path = ROOT / "tools" / "daily-watch" / "scripts" / fname
-            # B-I7：发现脚本缺失=配置漂移，直接 fail（原静默跳过=网可被整体关掉）
-            self.assertTrue(path.exists(), f"发现脚本不存在（路径漂移？）: {fname}")
-            names |= set(_SERIES_CONST_RE.findall(
-                path.read_text(encoding="utf-8")))
-        return names
+        return _discovered_series(ROOT)
 
     def test_1825_series_registered_in_three_docs(self) -> None:
-        missing: dict[str, list[str]] = {}
-        for name in sorted(self._discovered() | set(PINNED_SERIES)):
-            for doc in DOC_FILES:
-                path = ROOT / doc
-                self.assertTrue(path.exists(), f"{doc} 不存在（路径漂移？）")
-                if name not in path.read_text(encoding="utf-8"):
-                    missing.setdefault(name, []).append(doc)
+        missing = _missing_series(ROOT)
         self.assertEqual(
             missing, {},
             f"18:25 档序列未按 checklist ①②③ 落三文档：{missing}")
+
+    def test_net_goes_red_on_missing_series(self) -> None:
+        # 2026-11-30 评审 B-M8：登记网自保护二选一取「元测试」——对照要能变红。
+        # NetSelfCheckTests 只把配置钉成字面量（同步漂移罩不住）；本例用合成最小仓
+        # 证明网本身活着：文档缺序列名必须被报出且点名缺的文档，补齐必须干净。
+        names = [f"demo-series-{i}" for i in range(len(DISCOVERY_SCRIPTS))]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools" / "daily-watch" / "scripts").mkdir(parents=True)
+            for i, fname in enumerate(DISCOVERY_SCRIPTS):
+                (root / "tools" / "daily-watch" / "scripts" / fname).write_text(
+                    f'DEMO_{i}_SERIES = "{names[i]}"\n', encoding="utf-8")
+            for doc in DOC_FILES:
+                p = root / doc
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("占位\n", encoding="utf-8")
+            self.assertEqual(sorted(_missing_series(root)), sorted(names))  # 全缺=全报
+            full = " ".join(names)
+            for doc in DOC_FILES[:-1]:
+                (root / doc).write_text(full, encoding="utf-8")
+            miss = _missing_series(root)
+            self.assertEqual(sorted(miss), sorted(names))                 # 仅末文档缺
+            self.assertTrue(all(v == [DOC_FILES[-1]] for v in miss.values()), miss)
+            (root / DOC_FILES[-1]).write_text(full, encoding="utf-8")
+            self.assertEqual(_missing_series(root), {})                   # 补齐=干净
+
+
+def _discovered_series(root: Path, scripts: tuple[str, ...] = DISCOVERY_SCRIPTS) -> set[str]:
+    names: set[str] = set()
+    for fname in scripts:
+        path = root / "tools" / "daily-watch" / "scripts" / fname
+        # B-I7：发现脚本缺失=配置漂移，直接 fail（原静默跳过=网可被整体关掉）
+        if not path.exists():
+            raise AssertionError(f"发现脚本不存在（路径漂移？）: {fname}")
+        names |= set(_SERIES_CONST_RE.findall(path.read_text(encoding="utf-8")))
+    return names
+
+
+def _missing_series(root: Path) -> dict[str, list[str]]:
+    missing: dict[str, list[str]] = {}
+    for name in sorted(_discovered_series(root) | set(PINNED_SERIES)):
+        for doc in DOC_FILES:
+            path = root / doc
+            if not path.exists():
+                raise AssertionError(f"{doc} 不存在（路径漂移？）")
+            if name not in path.read_text(encoding="utf-8"):
+                missing.setdefault(name, []).append(doc)
+    return missing
 
 
 class NetSelfCheckTests(unittest.TestCase):
@@ -114,7 +154,8 @@ class NetSelfCheckTests(unittest.TestCase):
                           "system/skills/daily-watch.md"))
         self.assertEqual(FACT_VALUE_DOCS,
                          ("AGENTS.md", "CLAUDE.md",
-                          "system/templates/AGENTS.md", "system/templates/CLAUDE.md"))
+                          "system/templates/AGENTS.md", "system/templates/CLAUDE.md",
+                          "system/skills/daily-watch.md"))
         self.assertEqual(PINNED_SERIES, ())
 
     def test_discovered_covers_all_wired_series(self) -> None:
@@ -128,43 +169,119 @@ class NetSelfCheckTests(unittest.TestCase):
                         f"{sorted(required - discovered)}")
 
 
+class NetSelfCheckMetaPinsTests(unittest.TestCase):
+    """R 族元钉（2026-11-30 评审 B-M8 二选一取「元测试钉死」）——R07（⊇ 方向
+    反转）/R09（删债跌反向锚）/R11（required 单点缩水）单点变异不再零锁：
+    关键事实在第二处独立持有，改网须两处同改才可能静默。"""
+
+    def test_discovered_series_pinned_exactly(self) -> None:
+        # 第二份字面+等值断言：R11 缩 NetSelfCheck 的 required、R07 翻 ⊇ 方向，
+        # 任何单点都动不了这里——新序列逃逸发现约定仍会被本行抓红
+        discovered = SeriesRegistrationContractTests()._discovered()
+        self.assertEqual(
+            sorted(discovered),
+            ["cn-money-etf-prem-511880", "cn-money-etf-prem-511990",
+             "us-321-crack", "us-erp-monthly", "us-hy-oas", "us-rrp-daily"])
+
+    def test_cn10y_riskoff_anchor_pinned_here_too(self) -> None:
+        # R09：债跌阈值反向锚在第二处持有（删原断言后本行仍红）——常量与文档
+        # needle 两侧各留一份独立字面
+        import update_money_etf_premium as ump
+        self.assertEqual(ump.CN10Y_RISKOFF_UP_BP, 3.0)
+        self.assertEqual(ump.REPAIR_FAIL_POISON_BP, 30)
+        self.assertEqual(ump.POISON_PREM_BP, 200)
+        self.assertEqual(ump.TRIGGER_MAX_DAY_GAP, 14)
+        self.assertEqual(ump.ALERT_THRESH_BP, -5.0)
+        root = Path(__file__).resolve().parents[1]
+        for doc in ("AGENTS.md", "DATA-SOURCES.md"):
+            self.assertIn("10Y 单日上行 ≥+3bp", (root / doc).read_text(encoding="utf-8"),
+                          f"{doc} 债跌 needle 漂移")
+
+
 class FactValueContractTests(unittest.TestCase):
-    """关键事实值锁（2026-11-28 评审 I-10，B 席 D08 判例）：四处同源行「一起
-    改事实」（触发线 <-5bp 漂到 <-3bp）原全绿——存在性断言不锁值。本组把
-    触发线数值锚到代码常量：文档漂移或代码漂移任一方向都红。
-    B-M8 扩面（同行其余事实原不在锁内）：毒行阈值 ±200bp 四处一起改成 ±50bp、
-    「方向不明」第三分支整段删除，原全量绿——同源行关键数值/分支一并入锁。
-    needle 一律锚「数值/分支 token」而非整句格式（同源行允许转义竖线等排版
-    差异，D-M1 修根后 `|溢价|` 带反斜杠不碍值锁）。"""
+    """关键事实值锁（2026-11-28 评审 I-10，B 席 D08 判例；2026-11-30 评审 B-I6 重构）。
+
+    原实现=精确子串 needle。B 席文档实验（doc-experiments d 系列）证实它是
+    「关键词锁」：token 空壳（关键词在、语义句被掏空）、HTML 注释藏匿（事实整段
+    挪进 <!-- -->）、矛盾共存（<-5bp 与 <-3bp 并存）全部照绿，而事实不变的改写
+    （空格 / 3.0bp / 全角）反而红。本版四道：①只看货币ETF 同源行，先剥 HTML
+    注释、NFKC 归一；②每个事实用正则捕数值、与代码常量按数值相等比较（排版
+    无关）；③否定断言：同一事实行内不得出现第二个不同阈值、不得残留旧值；
+    ④语义 token 最低信息量（失败语义、asof 对齐、分支、弃行）不得被掏空。
+    值真值来源=ump 常量；四处同源行「一起改事实」同样红（I-10 原语义保留）。"""
 
     @staticmethod
-    def _needles() -> list[str]:
-        import update_money_etf_premium as ump
-        days = str(ump.CONSEC_DAYS)
-        thresh = f"{abs(ump.ALERT_THRESH_BP):g}"
-        return [
-            f"连续 {days} 日 <-{thresh}bp 且双基金同向",       # 触发线（I-10）
-            f"±{ump.POISON_PREM_BP:g}bp",                     # 毒行阈值（B-M8/D-E10）
-            "方向不明",                                       # 第三分支（B-M8/D-E11）
-            f"P5={ump.BASELINE_P5_BP:+.1f}bp",                # 基线（B-M8 同行事实）
-            f"P95={ump.BASELINE_P95_BP:+.1f}bp",
-            # 债跌阈值（#14，Q-20261128-03）：同源行新事实随行入锁（B-M8 同款扩面）
-            f"10Y 单日上行 ≥+{ump.CN10Y_RISKOFF_UP_BP:g}bp",
-        ]
-
-    def test_trigger_line_value_locked_in_four_entrypoint_docs(self) -> None:
-        needles = self._needles()
+    def _fact_rows() -> dict[str, str]:
+        """每份文档取承载货币ETF 事实的那一行：入口文档=数据源表行（| 开头），
+        skill=含触发线句的散文行（同文件 L86 账本段也点名序列，故加触发线锚）。"""
+        rows: dict[str, str] = {}
         for doc in FACT_VALUE_DOCS:
             path = ROOT / doc
-            self.assertTrue(path.exists(), f"{doc} 不存在（路径漂移？）")
-            text = path.read_text(encoding="utf-8")
-            for needle in needles:
-                self.assertIn(needle, text,
-                              f"{doc} 事实值与代码常量漂移（期望 {needle}）"
-                              "——四处同源行一起改也须同步改代码")
-            # 空壳形态不可过：核心语义 token 被掏空（只留序列名）即红
-            self.assertIn("双基金同向", text, f"{doc} 触发语义句被掏空")
-            self.assertIn("risk-off", text, f"{doc} 性质标注句被掏空")
+            if not path.exists():
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "cn-money-etf-prem-511880" not in line:
+                    continue
+                if doc.endswith("daily-watch.md"):
+                    if "触发线=连续" in line:
+                        rows[doc] = line
+                elif line.lstrip().startswith("|"):
+                    rows[doc] = line
+        return rows
+
+    @staticmethod
+    def _visible(line: str) -> str:
+        line = re.sub(r"<!--.*?-->", "", line, flags=re.S)  # HTML 注释藏匿
+        return unicodedata.normalize("NFKC", line)           # 全角/兼容字形归一
+
+    def test_money_etf_row_present_in_all_four_docs(self) -> None:
+        self.assertEqual(set(self._fact_rows()), set(FACT_VALUE_DOCS),
+                         "同源行缺失（序列名漂移/被改成非表格行）")
+
+    def test_fact_values_match_code(self) -> None:
+        import update_money_etf_premium as ump
+        num = r"(\d+(?:\.\d+)?)"
+        for doc, raw in self._fact_rows().items():
+            text = self._visible(raw)
+            with self.subTest(doc=doc):
+                trig = [(int(n), float(t)) for n, t in re.findall(
+                    rf"连续\s*(\d+)\s*(?:个)?(?:交易)?日\s*<\s*-?\s*{num}\s*bp", text)]
+                self.assertEqual(trig, [(ump.CONSEC_DAYS, abs(ump.ALERT_THRESH_BP))],
+                                 "触发线数值漂移/矛盾共存（行内须恰一组）")
+                poison = sorted({float(x) for x in re.findall(rf"±\s*{num}\s*bp", text)})
+                self.assertEqual(
+                    poison, sorted([ump.POISON_PREM_BP, ump.REPAIR_FAIL_POISON_BP]),
+                    "±bp 阈值集合与常量不符（漂移/旧值残留/缺 ±30bp 弃行规则）")
+                self.assertEqual([float(x) for x in re.findall(
+                    rf"10Y 单日上行\s*≥\s*\+?\s*{num}\s*bp", text)],
+                    [ump.CN10Y_RISKOFF_UP_BP], "债跌阈值漂移或矛盾共存")
+                self.assertEqual({float(x) for x in re.findall(r"≥\s*\+?\s*(\d+(?:\.\d+)?)\s*bp", text)},
+                                 {ump.CN10Y_RISKOFF_UP_BP}, "行内出现第二个 ≥Nbp 阈值（矛盾共存）")
+                self.assertEqual([float(x) for x in re.findall(
+                    r"固定净值型\s*(\d+)\s*锚", text)], [ump.NAV_511990_ANCHOR], "100 锚漂移")
+                self.assertEqual([float(x) for x in re.findall(
+                    r"P5\s*=\s*(-?\d+(?:\.\d+)?)\s*bp", text)], [ump.BASELINE_P5_BP])
+                self.assertEqual([float(x) for x in re.findall(
+                    rf"P95\s*=\s*\+?\s*{num}\s*bp", text)], [ump.BASELINE_P95_BP])
+                self.assertEqual([float(x) for x in re.findall(
+                    rf"回落\s*≥\s*{num}%\s*才算除权", text)],
+                    [ump.EXDIV_MIN_DROP_RATIO * 100], "除权回落比漂移")
+                for tok in ("双基金同向", "相邻交易日", "risk-on", "risk-off", "方向不明",
+                            "语境按读数日 asof 对齐", "读数截至上一交易日",
+                            "cn-money-etf-prem-511990", "弃行",
+                            "主锚 511880 失败=非零", "第二腿 511990 失败只告警"):
+                    self.assertIn(tok, text, f"语义 token 被掏空: {tok}")
+                self.assertNotIn("±50bp", text, "旧守卫阈值残留")
+                self.assertNotRegex(text, r"连续\s*\d+\s*日\s*>", "触发方向被对调")
+
+    def test_visible_text_ignores_html_comments_and_fullwidth(self) -> None:
+        # 锁的自检：注释藏匿与全角改写按预期处理（事实在注释里=不算数；全角/
+        # 无空格是排版差异，数值照常捕到）
+        self.assertNotIn("<-5bp", self._visible("触发线 <!-- 连续 2 日 <-5bp --> 且"))
+        self.assertEqual(self._visible("连续２日＜－５bp"), "连续2日<-5bp")
+        num = r"(\d+(?:\.\d+)?)"
+        self.assertEqual(re.findall(rf"连续\s*(\d+)\s*(?:个)?(?:交易)?日\s*<\s*-?\s*{num}\s*bp",
+                                    self._visible("连续２日＜－５bp")), [("2", "5")])
 
     def test_trigger_threshold_matches_code(self) -> None:
         # 代码侧反向锚：常量被误改（如 -3.0）而四处文档没跟 → 本组也红
@@ -174,6 +291,10 @@ class FactValueContractTests(unittest.TestCase):
         self.assertEqual(ump.CONSEC_DAYS, 2)
         self.assertEqual(ump.CN10Y_RISKOFF_UP_BP, 3.0,
                          "债跌阈值漂移须四处同源行+skill+CHANGELOG 同步（#14 预注册）")
+        self.assertEqual(ump.REPAIR_FAIL_POISON_BP, 30.0,
+                         "±30bp 弃行阈值漂移须四处同源行+skill 同步（A-I1/A-I2）")
+        self.assertEqual(ump.POISON_PREM_BP, 200.0)
+        self.assertEqual(ump.EXDIV_MIN_DROP_RATIO, 0.0005)
 
 
 if __name__ == "__main__":

@@ -103,6 +103,32 @@ def test_missing_test_path_fails_fast(tmp_path, monkeypatch, capsys):
     assert "不存在" in capsys.readouterr().err
 
 
+def test_full_flag_runs_whole_tests_dir(tmp_path, monkeypatch, capsys):
+    # 2026-11-30 评审 B-I6 余项：--full 档此前零锁——把 `["tests"] if args.full`
+    # 改成忽略 --full（恒跑缺省档）原全量绿。锁：--full 时 check_commit 收到
+    # ["tests"]；--full 与 --tests 并给时 --full 优先；tests/ 目录缺失照 fail-fast。
+    seen: list = []
+    monkeypatch.setattr(cch, "list_commits",
+                        lambda repo, base, head: [("aaa0001", "feat: a")])
+    monkeypatch.setattr(cch, "_git", lambda repo, *a: str(tmp_path))
+    monkeypatch.setattr(cch, "check_commit",
+                        lambda sha, repo, tests, ruff=False: seen.append(tests) or
+                        {"pytest": "9 passed in 0.05s", "ruff": "—", "ok": True})
+    (tmp_path / "tests").mkdir()
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1", "--full"]) == 0
+    assert seen == [["tests"]]
+    assert "每笔跑：tests" in capsys.readouterr().out
+    seen.clear()
+    (tmp_path / "tests" / "test_x.py").write_text("# x\n", encoding="utf-8")
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1", "--full",
+                     "--tests", "tests/test_x.py"]) == 0
+    assert seen == [["tests"]]   # --full 优先于 --tests
+    (tmp_path / "tests" / "test_x.py").unlink()
+    (tmp_path / "tests").rmdir()
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1", "--full"]) == 2
+    assert "不存在" in capsys.readouterr().err
+
+
 def test_check_commit_distinguishes_green_and_red_commits_in_a_real_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()

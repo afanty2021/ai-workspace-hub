@@ -48,6 +48,46 @@ class CustomSeriesTests(unittest.TestCase):
         self.assertEqual(scd.show_series(self.root, "x")[-1]["value"], 2.0)
         self.assertEqual(len(scd.show_series(self.root, "x")), 1)  # 覆盖不追加
 
+    def test_append_keeps_file_sorted_by_date(self) -> None:
+        # 2026-11-30 评审 L16 补锁：乱序追加后文件按日期升序——show_series(tail=)
+        # 与各消费方「末行=最新」的前提全靠这一行 sort
+        scd.append_record(self.root, series="srt", name="S", date="2026-01-05",
+                          value=5.0, unit="x", source="s")
+        scd.append_record(self.root, series="srt", name="S", date="2026-01-02",
+                          value=2.0, unit="x", source="s")
+        lines = (self.root / "custom" / "srt.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(ln)["date"] for ln in lines],
+                         ["2026-01-02", "2026-01-05"])
+        self.assertEqual(scd.show_series(self.root, "srt", tail=1)[0]["value"], 5.0)
+
+    def test_load_rows_skips_torn_line_and_warns(self) -> None:
+        # 2026-11-28 A-M10 修根（逐行 try）此前零锁——评审 L13：回退成 raise 时
+        # 一行坏行炸整段读取。锁：坏行跳过+告警、好行照读。
+        path = self.root / "custom" / "trn.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            json.dumps({"date": "2026-01-01", "value": 1.0}) + "\n"
+            + '{"date": "2026-01-02", "val\n'
+            + json.dumps({"date": "2026-01-03", "value": 3.0}) + "\n",
+            encoding="utf-8")
+        with patch("save_custom_data.log") as fake_log:
+            rows = scd._load_rows(self.root, "trn")
+        self.assertEqual([r["date"] for r in rows], ["2026-01-01", "2026-01-03"])
+        self.assertTrue(any("torn" in str(c.args[0]) for c in fake_log.call_args_list))
+
+    def test_load_rows_blank_lines_ignored_without_warning(self) -> None:
+        # 评审 L14：空行/纯空白行是文件尾换行常态，不得当 torn 告警（噪声告警）
+        path = self.root / "custom" / "blk.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            json.dumps({"date": "2026-01-01", "value": 1.0}) + "\n\n   \n"
+            + json.dumps({"date": "2026-01-02", "value": 2.0}) + "\n",
+            encoding="utf-8")
+        with patch("save_custom_data.log") as fake_log:
+            rows = scd._load_rows(self.root, "blk")
+        self.assertEqual(len(rows), 2)
+        fake_log.assert_not_called()
+
     def test_series_slug_whitelist_blocks_write_through(self) -> None:
         # I1：series 名零校验时 "../market/series/600276.SH" 会把行情序列文件当
         # custom 序列整文件重写（写穿污染）——与 save_news_snapshot 的 slug 守卫同构
@@ -177,6 +217,23 @@ class SeriesLockTests(unittest.TestCase):
             self.assertEqual(
                 len({r["date"] for r in rows}), n_threads * per_thread)
 
+    def test_registry_not_rewritten_on_subsequent_append(self) -> None:
+        # B-M3/L12（2026-11-30 评审）：registry 只在首次注册时写；每次 append
+        # 都重写=锁外读-改-写放大。用 mtime_ns 钉住——重写（哪怕内容相同）
+        # 时间戳必变，未重写则逐纳秒相等。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scd.append_record(root, series="reg-demo", name="rd",
+                              date="2026-01-01", value=1.0, unit="bp", source="t")
+            reg = root / "custom" / "registry.json"
+            m0 = reg.stat().st_mtime_ns
+            scd.append_record(root, series="reg-demo", name="rd",
+                              date="2026-01-02", value=2.0, unit="bp", source="t")
+            scd.append_record(root, series="reg-demo", name="rd",
+                              date="2026-01-03", value=3.0, unit="bp", source="t")
+            self.assertEqual(reg.stat().st_mtime_ns, m0,
+                             "registry 在非首次 append 被重写（L12 病灶）")
+
     def test_lock_file_lives_in_dedicated_locks_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -197,6 +254,41 @@ class SeriesLockTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scd.append_record(root, **dict(kwargs, value=2.0))
             self.assertEqual(len(scd.show_series(root, "lock-demo")), 1)
+
+    def test_lock_released_after_exception_inside_body(self) -> None:
+        # 2026-11-30 评审 L 族补锁：锁内抛异常后锁必须已释放——否则一次重复
+        # 写入被拒后，后续所有 append 永久阻塞（finally 解锁块被删时在此红）
+        import fcntl
+        kwargs = dict(series="lock-demo", name="ld", date="2026-01-01",
+                      value=1.0, unit="bp", source="t")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scd.append_record(root, **kwargs)
+            with self.assertRaises(ValueError):
+                scd.append_record(root, **dict(kwargs, value=2.0))
+            with (root / "custom" / ".locks" / "lock-demo.lock").open("a+") as fh:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # 不抛=锁已释放
+        # 正常返回后同样释放
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scd.append_record(root, **dict(kwargs, date="2026-01-02"))
+            with (root / "custom" / ".locks" / "lock-demo.lock").open("a+") as fh:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class NoFcntlDegradeTests(unittest.TestCase):
+    def test_no_fcntl_platform_appends_without_lock(self) -> None:
+        # 2026-11-30 评审 L08：`if fcntl is not None` 降级分支——Windows/无 fcntl
+        # 平台 append 必须照常落盘（变异 `if True` 会 AttributeError 炸整条写入）
+        with tempfile.TemporaryDirectory() as tmp, patch.object(scd, "fcntl", None):
+            root = Path(tmp)
+            path = scd.append_record(root, series="nofcntl", name="nf",
+                                     date="2026-01-01", value=1.0, unit="bp",
+                                     source="t")
+            self.assertTrue(path.exists())
+            self.assertEqual([r["value"] for r in scd.show_series(root, "nofcntl")],
+                             [1.0])
+            self.assertTrue((root / "custom" / ".locks" / "nofcntl.lock").exists())
 
 
 if __name__ == "__main__":

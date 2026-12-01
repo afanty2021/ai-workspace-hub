@@ -433,7 +433,12 @@ python3 tools/daily-watch/scripts/check_setup.py
     python tools/daily-watch/scripts/update_money_etf_premium.py --days 60
     # 美国 3-2-1 裂解价差派生序列（us-321-crack，三腿 yfinance RB=F/HO=F/CL=F 同源，手工档无 cron，
     # 2026-11-28 接线；--days=滚动窗天数，新工作区首拉用 --days 500）
+    # 时段限制（2026-11-30 评审 A-I3 修根）：三腿是 CME Globex 近 23 小时连续交易，yfinance 日线末根在
+    # ET 18:00 结算确认线之前是进行中 bar → 脚本一律丢弃不落盘并 log（盘中跑=读数止于上一 ET 场次，非故障）；
+    # 建议北京 07:00（夏令 06:00）之后跑，前一 ET 场次 bar 才会落盘
     python tools/daily-watch/scripts/update_crack_spread.py --days 500
+    # 盘中误写死的动态 bar：同命令加 --force 重跑覆盖（跳闸门 + 同 (series,date) 覆盖写 + 覆盖行逐日申报）
+    python tools/daily-watch/scripts/update_crack_spread.py --days 500 --force
     # 首次部署：全量初始化（3 年回补的唯一路径）
     python tools/daily-watch/scripts/update_market_series.py --scope all --backfill 800
     # 盘中误跑过的修正（动态 bar 被当收盘写并推进了完成标记时）：收盘后 15:00 再跑

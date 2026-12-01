@@ -9,6 +9,11 @@
 函数内局部 import（ump._today_iso/_calendar_gap_days）走 sys.modules['datetime']，
 故 datetime 模块自身的 date/datetime 也换——假类 metaclass 的 __instancecheck__ 放行真类实例。
 对照：FREEZE_ISO 取普通时刻全量须全绿，否则插件本身伤到测试、冻结结果不作数。
+自证（2026-11-30 评审 A-I4/A-M14 修根后入仓）：tests/test_freeze_canary.py 金丝雀
+逐 API 口诀（a~k）随周检一起在插件下跑——正常套件里因无 FREEZE_ISO 整体 skip；
+周检红项含 test_freeze_canary 时=插件自身故障，先修插件再谈炸弹。已知盲区：
+time.time()/fromtimestamp 口径的时钟不冻结（金丝雀 g 自证）；_PREIMPORT 清单外
+仍有懒 import 的 C 扩展包可能挂，由 freeze_date_sweep 子进程超时兜底成 rc=124。
 
 来源：2026-11-28 max 评审 B 席 freeze_plugin v2（全局一致版）入仓——
 背景案=tests/test_us_liquidity.py 夹具写死 2026-11-19 ×脚本侧 today−30 窗口，
@@ -27,6 +32,8 @@ _FLIP_TO = os.environ.get("FREEZE_FLIP_TO")
 _T0 = RealDateTime.fromisoformat(_ISO) if _ISO else RealDateTime(2000, 1, 1)
 _T1 = RealDateTime.fromisoformat(_FLIP_TO) if _FLIP_TO else None
 _state = {"n": 0}
+# 替换前必须已在 sys.modules 的 C 扩展重包（A-I4：替换后首次 import pandas 挂起）
+_PREIMPORT = ("numpy", "pandas")
 
 
 def _now():
@@ -63,7 +70,13 @@ class FakeDate(RealDate, metaclass=_Meta):
 
     @classmethod
     def fromtimestamp(cls, t, tz=None):
-        return super().fromtimestamp(t, tz)
+        # A-M14 g（2026-11-30 评审 B 席 E4 金丝雀坐实）：3.11 的 date.fromtimestamp
+        # 只收一个位置参数，原样透传 tz=None 即 TypeError——任何用 fromtimestamp
+        # 的代码在周检下都会成「候选老化炸弹」假红。时间戳换算不是读墙钟，走真类
+        # （也即扫描对 time.time()/fromtimestamp 口径的时钟是盲区，金丝雀 g 自证）。
+        if tz is None:
+            return super().fromtimestamp(t)
+        return RealDateTime.fromtimestamp(t, tz).date()
 
 
 class FakeDateTime(RealDateTime, metaclass=_Meta):
@@ -85,6 +98,21 @@ class FakeDateTime(RealDateTime, metaclass=_Meta):
 
 def pytest_collection_finish(session):
     import datetime as _dtm
+    # A-I4 修根（2026-11-30 max 评审）：假类替换之后再首次 import pandas 会永久挂起
+    # ——faulthandler 最内帧 abc.register（C 层 _abc_register 不返回），伴「datetime.date
+    # size changed」警告；缺省全量档能过只因 tests/ 下 9 个模块在收集期先导入了
+    # pandas，定向跑受评文件（文档列出的用法）或 xdist 分片必挂且零输出。此处先把
+    # C 扩展重包拉进 sys.modules，替换后的 import 全是 no-op。
+    # 两难写明：上一版 v1 白名单替换会漏函数内局部 import（假红），v2 改全局一致版
+    # 才有本挂起；现取「全局替换 + 预导入」——限制=清单外仍有懒 import 的 C 扩展包
+    # 可能挂，由 freeze_date_sweep 的子进程超时兜底成响亮失败（rc=124）。
+    import importlib
+    for pkg in _PREIMPORT:
+        if pkg not in sys.modules:
+            try:
+                importlib.import_module(pkg)
+            except Exception:  # noqa: BLE001 — 未安装/导入失败不阻巡检，挂起由 sweep 超时兜底
+                pass
     _dtm.date = FakeDate
     _dtm.datetime = FakeDateTime
     seen = {}

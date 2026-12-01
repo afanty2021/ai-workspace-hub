@@ -17,9 +17,19 @@
   ④ 全部行被拒 / 0 行可算 → 退出码 1（I-1 语义：fail loud，不 warn-only）。
 - 幂等：同 (series,date) 已有即 skip（save_custom_data.append_record 语义）；
   毒行/缺腿聚合进 batch 账本 missing（口径断裂属 missing 词表，object-model）。
-- 手工档无 cron（12-09 FOMC 三分支复盘观察清单数据源，复盘窗前手工跑；
-  series 名已入 tests/test_registration_contract.py DISCOVERY_SCRIPTS 发现网，
-  改名会被三文档契约测试抓）。
+- 结算闸门（2026-11-30 评审 A-I3/D-I2，I-6 同族）：三腿是 CME Globex 能源期货
+  （ET 18:00~次日 17:00 近 23 小时连续交易），yfinance 日线的末根在 ET 结算确认线
+  CRACK_SETTLE_CONFIRM 之前是进行中的动态值——北京白天手工跑同样命中（新场次 bar
+  带的是「明天」的 ET 日期）。未结算的末根一律丢弃不落盘，日志可见。
+  [推测] yfinance 日线 bar 日期=ET 交易日、日内返回进行中 bar——禁网评审期未实测，
+  依据 Globex 时段与 ump I-6 的实测同款行为。
+- --force 修复通道（与 update_market_series / update_money_etf_premium --force 同款
+  语义）：跳过结算闸门 + 同 (series,date) 覆盖写 + 覆盖行逐日申报 log。误写死的
+  动态 bar 用同命令加 --force 重跑覆盖修复；日常读数更新不需要它。
+- 手工档无 cron（12-09 FOMC 三分支复盘观察清单数据源，复盘窗前手工跑；建议北京
+  07:00（夏令 06:00，=ET 18:00 结算确认线）之后跑，前一 ET 场次 bar 已可落盘；此前跑
+  =读数止于上一场次（闸门丢弃末根并 log，非故障）；series 名已入
+  tests/test_registration_contract.py DISCOVERY_SCRIPTS 发现网，改名会被三文档契约测试抓）。
 """
 
 from __future__ import annotations
@@ -27,7 +37,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +51,9 @@ CL_SYMBOL = "CL=F"  # NYMEX WTI 前月连续（$/bbl）
 CRACK_SERIES = "us-321-crack"
 CRACK_SERIES_NAME = "美国 3-2-1 裂解价差（RBOB×2+取暖油−WTI×3，÷3）"
 CRACK_SOURCE_TAG = "yfinance-rbf-hof-clf"
+CRACK_TZ = "America/New_York"   # CME 能源期货结算时区（I-6 同族：闸门按交易所时区判）
+CRACK_SETTLE_CONFIRM = "18:00"  # ET 17:00 场次结算 + 1 小时余量；此前当日 bar 仍在进行中
+DAYS_MAX = 800                  # --days 上界（约两年滚动窗之外无意义）
 
 GAL_TO_BBL = 42.0
 
@@ -52,11 +65,41 @@ UNIT_BREAK_BAND = (20.0, 150.0)  # RB/HO 报价若落此带=$/gal 源断裂成 $
 CRACK_BBL_BAND = (-20.0, 80.0)  # 3-2-1 历史带：2022 峰 ~$55、需求崩塌可短暂负值
 
 
-def fetch_product_closes(days: int) -> dict[str, dict[str, float]]:
-    """yfinance 三腿日线收盘 → {\"rb\"/\"ho\"/\"cl\": {YYYY-MM-DD: close}}。
+def _now_et() -> datetime:
+    """美东当前时刻（结算闸门判据；测试经 _drop_unsettled_tail(now=) 注入）。"""
+    from zoneinfo import ZoneInfo
 
-    yfinance 懒加载（I-2 同族：缺依赖不炸模块导入）；NaN/inf 收盘剔除。
-    """
+    return datetime.now(ZoneInfo(CRACK_TZ))
+
+
+def _drop_unsettled_tail(closes: dict[str, float], now: datetime | None, code: str,
+                         *, gate: bool = True) -> dict[str, float]:
+    """结算闸门：末根 bar 的 ET 交易日尚未过 CRACK_SETTLE_CONFIRM → 丢弃末根。
+
+    判据按 bar 日期与 ET 当天的关系：bar 日期晚于 ET 今天（北京白天跑时 Globex
+    新场次的 bar）或等于 ET 今天而未到确认线（美国盘中跑）→ 进行中；--force 跳过。"""
+    if not closes or not gate:
+        return closes
+    if now is None:
+        now = _now_et()
+    last = max(closes)
+    last_day = date.fromisoformat(last)
+    today_et = now.date()
+    hhmm = now.strftime("%H:%M")
+    unsettled = last_day > today_et or (last_day == today_et and hhmm < CRACK_SETTLE_CONFIRM)
+    if not unsettled:
+        return closes
+    log(f"Warning: {code} 末根 {last} 为进行中 bar（ET {now:%Y-%m-%d %H:%M} 未过 "
+        f"{CRACK_SETTLE_CONFIRM} 结算确认线）→ 丢弃不落盘；盘中拉取或修复误写行用 --force")
+    return {day: close for day, close in closes.items() if day != last}
+
+
+def fetch_product_closes(days: int, *, now: datetime | None = None,
+                         gate: bool = True) -> dict[str, dict[str, float]]:
+    """yfinance 三腿日线收盘 → {"rb"/"ho"/"cl": {YYYY-MM-DD: close}}。
+
+    yfinance 懒加载（I-2 同族：缺依赖不炸模块导入）；NaN/inf 收盘剔除；
+    末根未过结算确认线丢弃（gate=False 跳过，--force 用）。"""
     import yfinance as yf  # noqa: PLC0415 — 可选依赖懒加载
 
     end = date.today() + timedelta(days=1)
@@ -74,7 +117,7 @@ def fetch_product_closes(days: int) -> dict[str, dict[str, float]]:
                 continue
             if math.isfinite(close):
                 closes[day] = close
-        out[key] = closes
+        out[key] = _drop_unsettled_tail(closes, now, f"{CRACK_SERIES}:{key}", gate=gate)
     return out
 
 
@@ -116,9 +159,13 @@ def compute_crack_rows(legs: dict[str, dict[str, float]]) -> tuple[list[dict[str
 
 
 def update_crack(data_root: Path, *, days: int = 500,
-                 sink: list[tuple[Path, str]] | None = None) -> dict[str, Any]:
-    """派生序列滚动窗幂等落盘。任何硬失败（缺依赖/全源空/0 行可算）上抛给 main。"""
-    legs = fetch_product_closes(days)
+                 sink: list[tuple[Path, str]] | None = None,
+                 repair: bool = False) -> dict[str, Any]:
+    """派生序列滚动窗幂等落盘。任何硬失败（缺依赖/全源空/0 行可算）上抛给 main。
+
+    repair=True（--force 修复通道）：跳过结算闸门 + 同 (series,date) 覆盖写 +
+    覆盖行逐日申报 log（误写死的动态 bar 用同命令加 --force 重跑覆盖）。"""
+    legs = fetch_product_closes(days, gate=not repair)
     if not any(legs.values()):
         raise RuntimeError(f"yfinance 三腿全空（RB/HO/CL {days}d 窗）")
     rows, diag = compute_crack_rows(legs)
@@ -130,12 +177,15 @@ def update_crack(data_root: Path, *, days: int = 500,
     stats: dict[str, Any] = {"imported": 0, "skipped": 0,
                              "poisoned": len(diag["poisoned"]),
                              "missing": len(diag["missing"])}
+    repaired_dates: list[str] = []
     for row in rows:
         try:
             path = append_record(data_root, series=CRACK_SERIES, name=CRACK_SERIES_NAME,
                                  date=row["date"], value=row["value"], unit="美元/桶",
-                                 source=CRACK_SOURCE_TAG)
+                                 source=CRACK_SOURCE_TAG, overwrite=repair)
             stats["imported"] += 1
+            if repair:
+                repaired_dates.append(row["date"])
             if sink is not None:
                 sink.append((path, row["date"]))
         except ValueError as exc:
@@ -143,6 +193,9 @@ def update_crack(data_root: Path, *, days: int = 500,
                 stats["skipped"] += 1
             else:
                 raise
+    if repaired_dates:
+        log(f"Repair: {CRACK_SERIES} --force 覆盖写 {len(repaired_dates)} 行"
+            f"（申报: {'/'.join(repaired_dates)}）——原值被重算值替换")
     last = rows[-1]
     stats["last_date"], stats["last_value"] = last["date"], last["value"]
     stats["last_legs"] = (last["rb"], last["ho"], last["cl"])
@@ -169,8 +222,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="美国 3-2-1 裂解价差派生序列更新（us-321-crack，Q-20261128-04 能源腿）")
     parser.add_argument("--days", type=int, default=500,
-                        help="滚动窗天数（默认 500，约两年）")
+                        help="滚动窗天数（默认 500，约两年；1~800）")
+    parser.add_argument("--force", action="store_true",
+                        help="修复通道：跳过结算闸门 + 同 (series,date) 覆盖写并逐日申报"
+                             "（盘中误写死的动态 bar 用同命令加本旗标重跑覆盖）")
     args = parser.parse_args(argv)
+    if not 1 <= args.days <= DAYS_MAX:
+        parser.error(f"--days 须在 1~{DAYS_MAX}（得到 {args.days}）")
     from market_data_io import resolve_data_root
 
     data_root = resolve_data_root()
@@ -179,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     run_id = open_batch("batch-crack-spread", data_root)
     written: list[tuple[Path, str]] = []
     try:
-        stats = update_crack(data_root, days=args.days, sink=written)
+        stats = update_crack(data_root, days=args.days, sink=written, repair=args.force)
     except Exception as exc:  # noqa: BLE001 — 主序列失败=非零（I-1：fail loud）
         close_batch(run_id, written, data_root,
                     missing=[{"item": CRACK_SERIES, "reason": str(exc)}])

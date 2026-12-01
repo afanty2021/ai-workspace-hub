@@ -23,11 +23,28 @@
   **2026-11-28 评审 A-I1 二次修根（价/净值联合判定）**：±200bp 守卫罩不住
   除权「修复失败族」四形态（修复前=静默缺行，修复后=±110bp 假读数落盘且不
   走可见化）。三层收紧、全部弃行显式缺行：①修复行 |溢价|>±30bp=修复失败
-  （F-B/F-C 基准错位）；②除权调整窗（标签日后 2 个交易日）内未修复行
-  |溢价|>±30bp=价未随净值归位（F-D）；③净值链过滤多带一行窗前净值（F-A
-  窗头标签日的修复判据可用）。限制：调整窗内 ±30bp 外的真实极端行情会被判
-  基准错位弃行（可见不静默）——除权窗本就触发静默、append-only 下假读数
-  永久不可撤，显式缺行是更安全的失败模式。
+  （价/净值两种基准都对不上）；②除权错位期（标签日修复后、读数回到 ±30bp
+  内之前）逐行弃行=价未随净值归位（F-D）；③净值链过滤多带一行窗前净值（F-A
+  窗头标签日的修复判据可用）。
+  **2026-11-30 评审 A-I2 三次修根（全形态枚举）**——原固定「标签日后 2 交易日」
+  调整窗只罩「净值先动、价迟 ≤2 日」一个方向，两形态漏网后无标记落盘：
+  (a) 价先于净值除权一日：标签日前一行对当日（仍含权）净值是 −111bp 假折价
+  原样落盘，标签日反被强制修复成 −110bp 弃行；修根=前向对价——标签日前连续
+  若干行若「对当日净值超 ±30bp、对标签日净值回 ±30bp 内」即判价已在除权后
+  价位，最早一行（价格除权日）用标签日净值对价并标 exdiv-repair(fwd)，其后
+  至标签日前一日=错位期弃行；标签日本身对当日净值已对齐则照记不修。
+  (b) 价迟 ≥4 交易日才除权：L+3 起逃出固定窗按 as-is 落 +113bp 假溢价；
+  修根=错位期不设固定窗，读数回到 ±30bp 内才算闭合，期间逐行弃行。
+  附带：价/净值同日除权（上轮 F-C）对当日净值已对齐 → 照记（原被当修复
+  失败弃行）；净值链多带一行窗前净值化解 F-A。
+  **限制（硬规则要求写明）**：①错位期内 ±30bp 外的真实极端行情照弃（可见
+  不静默）——除权窗本就触发静默，append-only 下假读数永久不可撤，显式缺行是
+  更安全的失败模式；②标签日前一日出现「真实折价恰等于回落幅度（±30bp 内）」
+  无法与领先形态区分，会被当领先修复成 ~0bp 并标 exdiv-repair（[推测] 货基
+  ETF 单日百 bp 折价不除权不可能出现，概率可忽略；触发条件=标签日前一行
+  as-is 折价 ∈ [d−30, d+30]bp）；③错位期以「读数回 ±30bp 内」闭合，价迟
+  期间若出现恰好落在 ±30bp 内的错位读数会提前闭合（[推测] 错位读数≈d≥
+  100bp，与 30bp 带不相交）。
 - 511990 华宝添益（**固定净值型**，原 511988 已换码）：溢价率 = 收盘 ÷ 100
   （固定净值锚）。**天天基金 lsjz/fundmobapi 对固定净值型货基的 DWJZ
   字段返回万份收益（~0.26 元≈年化 0.95%）非单位净值**——不得跨基金复用
@@ -41,7 +58,10 @@
   99.992~100.012」量的是溢价本身非净值偏离，论据作废）。
 - 触发线（量具纪律：标定窗 2025-06~2026-11 基线 P5=-0.8bp/P95=+2.8bp、样本内
   从未出现，阈值与标定窗分离留待验证期检验）：**连续 2 个交易日 < -5bp 且
-  双基金同向**（两行须相邻交易日，K6——中间缺行拼接不判触发）；
+  双基金同向**（两行须相邻交易日，K6——2026-11-30 评审 A-I1 修根：相邻与否
+  以上证指数交易日序列为准，两行之间有交易日即缺行、不判触发落 missing；原
+  「日历 gap>14」只罩春节型，511880=[11-25,11-27] 缺一行照常触发。指数序列
+  缺失/未覆盖到读数日才退回日历间隔判据并在 reason 注明降级）；
   511880 末 2 日任一含除权修复行 → 触发静默（除权窗剔除）。
 - 时滞：货币基金净值 T+1 披露 → 18:10 批量跑出的溢价读数截至上一交易日，
   日报段显式标注。
@@ -104,19 +124,24 @@ POISON_PREM_BP = 200.0     # 未修复行 |溢价| 超 ±200bp = 口径断裂行
 REPAIR_FAIL_POISON_BP = 30.0  # A-I1 二次修根：修复行单独收紧——除权标签日修复后仍
                               # 超 ±30bp=修复失败（价/净值基准错位），弃行显式缺行；
                               # 基线 P5/P95=±3bp，±30bp 已 10 倍于基线带，且除权窗
-                              # 本就触发静默（限制见 docstring）
-EXDIV_ADJUST_WINDOW = 2    # A-I1 F-D：标签日后 ≤2 个交易日价仍未随净值归位 →
-                           # 判基准错位弃行（2024/2025 实录=提前一日，容错 2 日）
-TRIGGER_MAX_DAY_GAP = 14   # K6：触发窗两行必须相邻交易日——连续交易日的日历
-                           # gap 实测最长 11 天（春节+周末，2026-02-13→02-24），
-                           # 超过 14=中间缺行拼接，不判触发（missing）
+                              # 本就触发静默（限制见 docstring）。2026-11-30 A-I2 起
+                              # 兼作「价/净值是否对齐」判据：读数回到 ±30bp 内=对齐
+TRIGGER_MAX_DAY_GAP = 14   # K6 降级判据（2026-11-30 评审 A-I1 修根后仅在上证指数
+                           # 交易日序列不可用时启用）：日历 gap 超此值=中间缺行拼接
+                           # 不判触发；主判据=两行之间指数序列无交易日（连续交易日
+                           # 的日历 gap 实测最长 11 天，春节+周末 2026-02-13→02-24）
 CN10Y_RISKOFF_UP_BP = 3.0  # #14 债跌要素预注册阈值（2026-11-29）：cn-10y 单日
                            # 上行 ≥+3bp 判「债跌」（收益率上行=债价跌，2016-12
                            # 三件套第三腿）。取据=本地标定窗 2024-12-24~
-                           # 2026-11-27 共 477 个交易日日变动分布：|Δ| P90=2.42/
-                           # P95=3.35/P99=6.40bp，上行 ≥+3bp 仅 17 天（3.6%）
-                           # ——3bp≈P95 尾部、与 Shibor risk-off 阈值（≥+3bp）
-                           # 同族对齐；限制=标定窗未含 2016-12 极端段，如遇
+                           # 2026-11-27 共 477 个交易日**未舍入**日变动分布：
+                           # |Δ| P90=2.42/P95=3.35/P99=6.40bp（numpy 分位数
+                           # method='higher' 序统计量上取口径；linear 插值下为
+                           # 2.41/3.27/5.69），上行 ≥+3bp 为 17 天（3.6%）——
+                           # 3bp≈P95 尾部、与 Shibor risk-off 阈值（≥+3bp）同族
+                           # 对齐。运行时比较同用未舍入值（2026-11-30 评审 D-M12：
+                           # 原 round(Δ,1) 再比较会把 Δ=2.99 抬成 3.0，多计
+                           # 2025-01-09 一天=18 天，与本注释放据口径不符）；舍入
+                           # 只用于展示。限制=标定窗未含 2016-12 极端段，如遇
                            # 持续债灾再评估
 EXDIV_MARK = "exdiv-repair"
 EXDIV_MIN_DROP_RATIO = 0.0005  # 净值回落 ≥0.05% 才算除权（I-7：下修 ~1e-5 量级
@@ -159,8 +184,9 @@ def _drop_intraday_tail(rows: list[dict[str, Any]], now: datetime | None,
     if hhmm >= INTRADAY_CUTOVER:
         return rows
     log(f"Warning: {code} 末根 {today} 为盘中动态 bar（北京 {hhmm} < "
-        f"{INTRADAY_CUTOVER} 收盘确认线）→ 丢弃末根不落盘；确需盘中拉取"
-        "（历史回补等）用 --force 跳过本闸")
+        f"{INTRADAY_CUTOVER} 收盘确认线）→ 丢弃末根不落盘；补历史请等收盘"
+        "确认线后重跑，或 --force 跳闸（修复通道：会把当日动态 bar 按现值"
+        "写死成永久假读数，勿作盘中取数出路，2026-11-30 评审 A-M15）")
     return rows[:-1]
 
 
@@ -275,6 +301,17 @@ def fetch_nav_rows_lsjz(code: str, pages: int) -> list[dict[str, Any]]:
     return rows
 
 
+def _close_valid(close: Any) -> bool:
+    """close 为有限正数才算合法（NaN/inf/非正/非数值在 compute 层拒收）。"""
+    return (isinstance(close, (int, float)) and not isinstance(close, bool)
+            and math.isfinite(close) and close > 0)
+
+
+def _prem_bp(close: float, nav: float) -> float:
+    """溢价率 bp（按 ROUND_BP 舍入，与落盘值同口径——对齐判据不吃浮点尘）。"""
+    return round((close / nav - 1.0) * 10000.0, ROUND_BP)
+
+
 def compute_premiums(closes: list[dict[str, Any]], navs: list[dict[str, Any]],
                      *, fixed_nav: float | None = None
                      ) -> tuple[list[dict[str, Any]], dict[str, list]]:
@@ -286,28 +323,30 @@ def compute_premiums(closes: list[dict[str, Any]], navs: list[dict[str, Any]],
       nav_raw=当日披露净值。回落幅度低于阈值=数据下修（非除权），不修复照常
       落行——2026-11-28 评审 I-7：下修误标 exdiv 会把末 2 日的真触发静默毒化。
     - 固定净值型（fixed_nav=100.0）：无净值序列，恒锚。
-    - **A-I1 二次修根（价/净值联合判定）**：±200bp 守卫罩不住除权「修复失败族」
-      四形态（原修复前=静默缺行，修复后=±110bp 假读数落盘且不走任何可见化）。
-      三层收紧，全部弃行显式缺行不静默：
-      ① 除权标签日修复后 |溢价| > REPAIR_FAIL_POISON_BP（±30bp）=修复失败
-        （价/净值基准错位，F-B/F-C）→ 弃行；
-      ② 除权调整窗（标签日后 ≤EXDIV_ADJUST_WINDOW 个交易日）内未修复行
-        |溢价| > ±30bp=价未随净值归位（F-D 错位）→ 弃行；
-      ③ |溢价| > POISON_PREM_BP（±200bp）=口径断裂毒行（C1 修根口径不变，
+    - **A-I1 二次修根（价/净值联合判定）+ 2026-11-30 A-I2 三次修根**：±200bp 守卫
+      罩不住除权「修复失败族」（原修复前=静默缺行，修复后=±110bp 假读数落盘且不
+      走任何可见化）。全部弃行显式缺行不静默：
+      ① 除权标签日：对当日净值已在 ±30bp 内（价/净值同日除权或仅小幅修订）
+        → 照记不修；否则用前一日净值对价，修复后仍超 ±30bp=两种基准都对不上
+        的修复失败 → 弃行；
+      ② 错位期（标签日之后、读数回到 ±30bp 内之前）：逐行弃行=价未随净值归位
+        （原固定 2 交易日调整窗罩不住价迟 ≥4 日形态）；
+      ③ 价先于净值除权：标签日前「对当日净值超 ±30bp、对标签日净值回 ±30bp
+        内」的连续行=收盘已在除权后价位——最早一行用标签日净值前向对价并标
+        exdiv-repair(fwd)，其后至标签日前一日弃行（与①②镜像）；
+      ④ |溢价| > POISON_PREM_BP（±200bp）=口径断裂毒行（C1 修根口径不变，
         非 ±200bp 内的真实极端读数照记）。
-      **限制（硬规则要求写明）**：调整窗内 ±30bp 外的真实极端行情会被判为
-      基准错位弃行（可见不静默）——除权窗本就触发静默，且 append-only 下假
-      读数永久不可撤，显式缺行是更安全的失败模式。四形态中 F-A（窗口首行=
-      标签日）由调用方多带一行窗前净值化解（见 update_511880）。
+      **限制（硬规则要求写明，全形态见模块 docstring）**：错位期内 ±30bp 外的
+      真实极端行情照弃（可见不静默）；标签日前一日真实折价恰等于回落幅度时
+      与领先形态不可区分。F-A（窗口首行=标签日）由调用方多带一行窗前净值化解。
     - 净值缺行（T+1/停披）进 diag["nav_missing"] 不静默；close 非法（NaN/非正）
       在 compute 层拒收进 poisoned——原穿透到 append_record 才炸整腿。
     """
     nav_by_date = {r["date"]: r["nav"] for r in navs}
     ordered_dates = sorted(nav_by_date)
     pos = {d: i for i, d in enumerate(ordered_dates)}  # 原 ordered_dates.index() O(n²)
-    # A-I1 联合判定原料：除权标签日集合 + 调整窗集合（标签日及其后 N 个交易日）
+    # 除权标签日集合（净值回落 ≥ EXDIV_MIN_DROP_RATIO）
     exdiv_label_days: set[str] = set()
-    exdiv_window_days: set[str] = set()
     for i, day in enumerate(ordered_dates):
         if i == 0:
             continue
@@ -315,36 +354,62 @@ def compute_premiums(closes: list[dict[str, Any]], navs: list[dict[str, Any]],
         cur = nav_by_date[day]
         if cur < prev and (prev - cur) / prev >= EXDIV_MIN_DROP_RATIO:
             exdiv_label_days.add(day)
-            exdiv_window_days.add(day)
-            lag = 0
-            for j in range(i + 1, len(ordered_dates)):
-                exdiv_window_days.add(ordered_dates[j])
-                lag += 1
-                if lag >= EXDIV_ADJUST_WINDOW:
-                    break
+    # A-I2 形态①（价先于净值除权）：标签日前连续若干行「对当日净值超 ±30bp、
+    # 对标签日净值回 ±30bp 内」=收盘已在除权后价位。最早一行是价格除权日 →
+    # 用标签日净值前向对价（lead_repair）；其后至标签日前一日=错位期 → 弃行
+    # （lead_poison），与「标签日修复+错位期弃行」镜像。真实大幅折价恰等于回落
+    # 幅度时无法区分（限制见模块 docstring）。
+    lead_repair: dict[str, float] = {}
+    lead_poison: dict[str, str] = {}
+    close_by_date = {r["date"]: r for r in closes}
+    for label in sorted(exdiv_label_days):
+        nav_post = nav_by_date[label]
+        misaligned: list[str] = []
+        for day in sorted(d for d in close_by_date if d < label)[::-1]:
+            close = close_by_date[day]["close"]
+            if day not in nav_by_date or not _close_valid(close):
+                break
+            if abs(_prem_bp(close, nav_by_date[day])) > REPAIR_FAIL_POISON_BP \
+                    and abs(_prem_bp(close, nav_post)) <= REPAIR_FAIL_POISON_BP:
+                misaligned.append(day)
+            else:
+                break
+        if misaligned:
+            lead_repair[misaligned[-1]] = nav_post
+            for day in misaligned[:-1]:
+                lead_poison[day] = ("价先于净值除权（标签日 "
+                                    f"{label} 前收盘已在除权后价位，错位期读数，"
+                                    "A-I2），不落盘")
     out: list[dict[str, Any]] = []
     diag: dict[str, list] = {"poisoned": [], "nav_missing": []}
+    pending_label: str | None = None  # 错位期未闭合的标签日（价未随净值归位）
     for row in closes:
         day = row["date"]
         close = row["close"]
-        if not isinstance(close, (int, float)) or isinstance(close, bool) \
-                or not math.isfinite(close) or close <= 0:
+        if not _close_valid(close):
             diag["poisoned"].append({"date": day, "prem_bp": None,
                                      "reason": f"close 非法（{close!r}），不落盘"})
             continue
+        is_label = False
         if fixed_nav is not None:
             nav_eff, nav_raw, repaired = fixed_nav, None, False
         else:
             if day not in nav_by_date:
                 diag["nav_missing"].append(day)  # T+1 未披露或停披——可见不静默
                 continue
-            nav_eff = nav_by_date[day]
-            nav_raw = nav_eff
-            repaired = False
-            idx = pos[day]
-            if day in exdiv_label_days and idx > 0:
-                nav_eff = nav_by_date[ordered_dates[idx - 1]]  # 除权标签日 → 前一日净值对价
-                repaired = True
+            nav_raw = nav_by_date[day]
+            nav_eff, repaired = nav_raw, False
+            if day in lead_repair:
+                nav_eff, repaired = lead_repair[day], True  # 前向对价：标签日净值
+            else:
+                is_label = day in exdiv_label_days and pos[day] > 0
+                if is_label:
+                    pending_label = day  # 错位期开启（本行弃行时同样保持开启）
+                    if abs(_prem_bp(close, nav_raw)) > REPAIR_FAIL_POISON_BP:
+                        # 价仍含权（对当日净值假溢价）→ 前一日净值对价；已对齐
+                        # （价/净值同日除权或仅小幅修订）则 as-is 照记不修（A-I2）
+                        nav_eff = nav_by_date[ordered_dates[pos[day] - 1]]
+                        repaired = True
         prem_bp = (close / nav_eff - 1.0) * 10000.0
         prem_r = round(prem_bp, ROUND_BP)  # A-M12：先舍入再比较——98/100 浮点尘
         if abs(prem_r) > POISON_PREM_BP:   # （200.00000000000017）不再误弃边界行
@@ -352,22 +417,33 @@ def compute_premiums(closes: list[dict[str, Any]], navs: list[dict[str, Any]],
                 "date": day, "prem_bp": prem_r,
                 "reason": f"|溢价|>{POISON_PREM_BP:g}bp 口径断裂毒行（价/净值口径核查后处理）"})
             continue
+        if day in lead_poison:
+            diag["poisoned"].append(
+                {"date": day, "prem_bp": prem_r, "reason": lead_poison[day]})
+            continue
         if repaired and abs(prem_r) > REPAIR_FAIL_POISON_BP:
             diag["poisoned"].append({
                 "date": day, "prem_bp": prem_r,
                 "reason": f"除权修复后仍超 ±{REPAIR_FAIL_POISON_BP:g}bp=修复失败"
                           "（价/净值基准错位，A-I1），不落盘"})
             continue
-        if not repaired and day in exdiv_window_days \
-                and abs(prem_r) > REPAIR_FAIL_POISON_BP:
-            diag["poisoned"].append({
-                "date": day, "prem_bp": prem_r,
-                "reason": f"除权调整窗（标签日后 {EXDIV_ADJUST_WINDOW} 交易日内）"
-                          "异常读数=价未随净值归位（A-I1 F-D），不落盘"})
-            continue
+        if is_label:
+            if not repaired:
+                pending_label = None  # 标签日已对齐照记 → 无错位期
+        elif not repaired and pending_label is not None:
+            # 错位期（A-I2 形态②）：不设固定窗，读数回到 ±30bp 内才算闭合
+            if abs(prem_r) <= REPAIR_FAIL_POISON_BP:
+                pending_label = None  # 价已随净值归位
+            else:
+                diag["poisoned"].append({
+                    "date": day, "prem_bp": prem_r,
+                    "reason": f"除权调整窗/错位期（标签日 {pending_label} 后价未随"
+                              "净值归位，A-I1 F-D/A-I2），不落盘"})
+                continue
         note = f"close={close:.4f} nav={nav_eff:.4f}"
         if repaired:
-            note += f" {EXDIV_MARK} nav_raw={nav_raw:.4f}"
+            mark = f"{EXDIV_MARK}(fwd)" if day in lead_repair else EXDIV_MARK
+            note += f" {mark} nav_raw={nav_raw:.4f}"
         out.append({"date": day, "prem_bp": prem_r,
                     "close": close, "nav": nav_eff,
                     "exdiv": repaired, "note": note})
@@ -399,9 +475,13 @@ def upsert_premiums(data_root: Path, series: str, name: str, source: str,
                     repair: bool = False) -> dict[str, int]:
     """repair=True（--force 修复通道）：同 (series,date) 覆盖写——盘中误跑
     写死的动态 bar 用同命令重跑覆盖修复（I-6，Q-20261128-03；与
-    update_market_series --force→repair 同款语义）。覆盖申报=log 逐日点名。"""
+    update_market_series --force→repair 同款语义）。写行申报=log 点名
+    （>10 日截末 10 日并报总数；新增/覆盖分开计数，2026-11-30 评审 D-M4）。"""
     stats = {"imported": 0, "skipped": 0}
     repaired_dates: list[str] = []
+    pre_existing: set[str] = set()
+    if repair:  # D-M4：新增/覆盖以写前文件为准，申报分开计数
+        pre_existing = {r["date"] for r in show_series(data_root, series)}
     for row in rows:
         try:
             path = append_record(data_root, series=series, name=name,
@@ -420,8 +500,13 @@ def upsert_premiums(data_root: Path, series: str, name: str, source: str,
                 raise
     log(f"{series}[{source}]: {stats}")
     if repaired_dates:
-        log(f"Repair: {series} --force 覆盖写 {len(repaired_dates)} 行"
-            f"（申报: {'/'.join(repaired_dates[-10:])}）——原值被重算值替换")
+        covered = [d for d in repaired_dates if d in pre_existing]
+        added = [d for d in repaired_dates if d not in pre_existing]
+        n = len(repaired_dates)
+        scope = f"申报末 10 日，全 {n} 日: " if n > 10 else f"申报全 {n} 日: "
+        log(f"Repair: {series} --force 写 {n} 行（覆盖 {len(covered)}/"
+            f"新增 {len(added)}；{scope}{'/'.join(repaired_dates[-10:])}）"
+            "——被覆盖行原值由重算值替换")
     return stats
 
 
@@ -525,19 +610,14 @@ def _read_series(data_root: Path, series: str, tail: int) -> list[dict[str, Any]
     return show_series(data_root, series, tail=tail)
 
 
-def _index_daily_chg(data_root: Path, asof: str | None = None
-                     ) -> dict[str, Any] | None:
-    """上证指数日涨跌 %（零网络；缺序列/行数不足返回 None）。
-
-    语境锚=asof（读数日）：取日期 ≤asof 的末两行——2026-11-28 评审 C2 修根：
-    原取序列末两行，净值 T+1 滞后下语境比读数日新一个交易日（11-27 实测
-    +3.73% vs 对齐 +0.01%，三分支翻转率 60.3%）。asof=None 保持旧口径（末两
-    行）。坏行跳过不整段降级（原裸 json.loads 一行 torn 即丢整段语境）。"""
+def _index_rows(data_root: Path) -> list[dict[str, Any]]:
+    """上证指数序列全部行（零网络；坏行跳过不整段降级——原裸 json.loads 一行
+    torn 即丢整段语境）。日期升序由写入方保证，本函数不排序。"""
     from market_data_io import index_series_file
 
     path = index_series_file(data_root, "000001")
     if not path.exists():
-        return None
+        return []
     rows: list[dict[str, Any]] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -547,6 +627,19 @@ def _index_daily_chg(data_root: Path, asof: str | None = None
             rows.append(json.loads(line))
         except ValueError:
             continue
+    return rows
+
+
+def _index_daily_chg(data_root: Path, asof: str | None = None
+                     ) -> dict[str, Any] | None:
+    """上证指数日涨跌 %（零网络；缺序列/行数不足返回 None）。
+
+    语境锚=asof（读数日）：取日期 ≤asof 的末两行——2026-11-28 评审 C2 修根：
+    原取序列末两行，净值 T+1 滞后下语境比读数日新一个交易日（11-27 实测
+    +3.73% vs 对齐 +0.01%，三分支翻转率 60.3%）。asof=None 保持旧口径（末两
+    行）。返回未舍入原始值（2026-11-30 评审 D-M12：原 round(…,2) 再比较——
+    阈值比较吃舍入位会翻转边界日；舍入只留给展示）。"""
+    rows = _index_rows(data_root)
     if asof:
         rows = [r for r in rows if str(r.get("date", "")) <= asof]
         if rows and _calendar_gap_days(str(rows[-1].get("date")), asof) \
@@ -560,13 +653,14 @@ def _index_daily_chg(data_root: Path, asof: str | None = None
         chg = (float(last["close"]) / float(prev["close"]) - 1.0) * 100.0
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return None
-    return {"date": last.get("date"), "chg_pct": round(chg, 2)}
+    return {"date": last.get("date"), "chg_pct": chg}
 
 
 def _shibor_1w_move(data_root: Path, asof: str | None = None
                     ) -> dict[str, Any] | None:
     """Shibor 1W 日变动 bp（零网络；语境锚=asof，同 _index_daily_chg C2 口径；
-    A-M9 陈旧闸同款）。#12 下半：读 SHIBOR_CONTEXT_TAIL 行不再整读全文件。"""
+    A-M9 陈旧闸同款）。#12 下半：读 SHIBOR_CONTEXT_TAIL 行不再整读全文件。
+    chg_bp 为未舍入原始值（D-M12：比较不吃舍入位，展示两位小数）。"""
     rows = [r for r in (_read_series(data_root, "shibor-1w",
                                      tail=SHIBOR_CONTEXT_TAIL) or [])
             if not asof or str(r.get("date", "")) <= asof]
@@ -580,14 +674,16 @@ def _shibor_1w_move(data_root: Path, asof: str | None = None
     except (KeyError, TypeError, ValueError):
         return None
     return {"date": rows[-1].get("date"), "value_pct": last,
-            "chg_bp": round((last - prev) * 100.0, 1)}
+            "chg_bp": (last - prev) * 100.0}
 
 
 def _cn10y_move(data_root: Path, asof: str | None = None
                 ) -> dict[str, Any] | None:
     """中国 10Y 国债收益率日变动 bp（零网络；cn-10y-treasury 序列值单位 %，
     Δ×100=bp；语境锚=asof+陈旧闸同 _shibor_1w_move 口径）。#14 债跌要素：
-    收益率上行=债价跌，2016-12 三件套第三腿。"""
+    收益率上行=债价跌，2016-12 三件套第三腿。chg_bp 为未舍入原始值（D-M12：
+    原 round(Δ,1) 再比较把 2.99bp 抬成 3.0 判债跌，与 CN10Y_RISKOFF_UP_BP
+    注释的原始值取据口径不符）。"""
     rows = [r for r in (_read_series(data_root, "cn-10y-treasury",
                                      tail=SHIBOR_CONTEXT_TAIL) or [])
             if not asof or str(r.get("date", "")) <= asof]
@@ -601,7 +697,24 @@ def _cn10y_move(data_root: Path, asof: str | None = None
     except (KeyError, TypeError, ValueError):
         return None
     return {"date": rows[-1].get("date"), "value_pct": last,
-            "chg_bp": round((last - prev) * 100.0, 1)}
+            "chg_bp": (last - prev) * 100.0}
+
+
+def _trading_days_between(data_root: Path, older: str, newer: str) -> int | None:
+    """(older, newer) 开区间内的交易日数——触发窗「相邻交易日」判据（K6 主判据，
+    2026-11-30 评审 A-I1 修根：原只判日历 gap>TRIGGER_MAX_DAY_GAP，511880=
+    [11-25, 11-27] 缺 11-26 一行、周末型 [11-25, 11-30] 缺两行、春节型 [02-13,
+    02-25] gap 12 之内全部照常触发）。
+
+    交易日历=上证指数序列 data/index/series/000001.jsonl（18:10 批量 --scope
+    all 每日维护，与 511880 K 线同出 mootdx；不用 511990 做代理——它自身也会
+    缺行）。指数序列缺失或末行早于 newer（日历未覆盖到读数日）→ None，调用方
+    退回日历间隔降级判据并注明。"""
+    dates = [str(r.get("date", "")) for r in _index_rows(data_root)]
+    dates = [d for d in dates if d]
+    if not dates or max(dates) < newer:
+        return None
+    return sum(1 for d in dates if older < d < newer)
 
 
 POISON_SIDECAR_RECENT_DAYS = 14  # 日报段「近期弃行」提示的回看窗（日历日）
@@ -672,7 +785,11 @@ def money_etf_state(data_root: Path, today: str | None = None) -> dict[str, Any]
     对齐基准 = **511880 的末 CONSEC_DAYS 个日期**（净值 T+1 披露，读数天然
     滞后 511990 一天——511990 走 100 锚无净值依赖，按各自末行比较会永久
     错位）：511990 在同日期有行才参与触发；触发 = 两基金在同日期的值全 <
-    ALERT_THRESH_BP。511880 该窗口任一行含 exdiv-repair 标记 → 静默。"""
+    ALERT_THRESH_BP。511880 该窗口任一行含 exdiv-repair 标记 → 静默。
+    窗口两行须相邻交易日（K6）：主判据=上证指数交易日序列（A-I1 修根，见
+    _trading_days_between），指数序列不可用时退回日历间隔降级判据；
+    window_gap_days / window_calendar 两个结构化字段供测试与复盘读，不吃
+    reason 子串。"""
     rows_880 = _read_series(data_root, PREM_511880_SERIES, tail=CONSEC_DAYS)
     rows_990_all = _read_series(data_root, PREM_511990_SERIES,
                                 tail=CONSEC_DAYS + 2)  # 511990 天然超前，多读兜对齐
@@ -689,6 +806,8 @@ def money_etf_state(data_root: Path, today: str | None = None) -> dict[str, Any]
     silent = False
     sample_ok = True  # A-M2：结构化字段——「该查没查成」不再靠 reason 子串判
     reason = ""
+    window_gap_days: int | None = None  # 触发窗两行间的交易日数（None=日历不可用）
+    window_calendar = ""                # 相邻判据来源：000001 交易日序列 / 日历间隔
     if not rows_880:
         # 2026-11-28 评审 M9：主序列空时原只静默回退 asof 到 990 日期，易被读成正常
         sample_ok = False
@@ -696,29 +815,43 @@ def money_etf_state(data_root: Path, today: str | None = None) -> dict[str, Any]
     elif len(rows_880) < CONSEC_DAYS:
         sample_ok = False
         reason = "样本不足（511880 行数 <2）"
-    elif len(rows_880) == CONSEC_DAYS and \
-            _calendar_gap_days(rows_880[0]["date"], rows_880[-1]["date"]) \
-            > TRIGGER_MAX_DAY_GAP:
-        # K6：触发窗两行必须相邻交易日——中间缺行时 tail 拼接两行会假触发
-        sample_ok = False
-        reason = (f"触发窗日期不连续（{rows_880[0]['date']}→{rows_880[-1]['date']}，"
-                  "中间缺行嫌疑，不判触发）")
-    elif any(x is None for x in rows_990):
-        sample_ok = False
-        missing = [r["date"] for r, x in zip(rows_880, rows_990) if x is None]
-        reason = f"511990 在对齐日期缺行：{'/'.join(missing)}"
     else:
-        below_880 = all(float(r["value"]) < ALERT_THRESH_BP for r in rows_880)
-        below_990 = all(float(x["value"]) < ALERT_THRESH_BP for x in rows_990
-                        if x is not None)
-        if below_880 and below_990:
-            if exdiv_recent:
-                silent = True
-                reason = f"触发但末 {CONSEC_DAYS} 日含除权修复行 → 除权窗静默"
-            else:
-                triggered = True
-        elif below_880 or below_990:
-            reason = "单基金越线（不同向），未触发"
+        d0, d1 = rows_880[0]["date"], rows_880[-1]["date"]
+        window_gap_days = _trading_days_between(data_root, d0, d1)
+        if window_gap_days is None:
+            # 降级面：交易日历不可用（指数序列缺失/未覆盖到读数日）→ 旧判据
+            window_calendar = "日历间隔"
+            cal_gap = _calendar_gap_days(d0, d1)
+            if cal_gap > TRIGGER_MAX_DAY_GAP:
+                sample_ok = False
+                reason = (f"触发窗日期不连续（{d0}→{d1}，日历 gap {cal_gap} 日>"
+                          f"{TRIGGER_MAX_DAY_GAP}，中间缺行嫌疑，不判触发；交易日历"
+                          "（上证指数序列）不可用，按日历间隔降级判）")
+        else:
+            window_calendar = "000001 交易日序列"
+            if window_gap_days > 0:
+                # K6/A-I1：两行之间有交易日=511880 缺行（被弃或未写），tail 拼接
+                # 两行会假触发——不判触发，落 missing
+                sample_ok = False
+                reason = (f"触发窗日期不连续（{d0}→{d1}，中间缺 {window_gap_days} "
+                          "个交易日，不判触发）")
+    if sample_ok and len(rows_880) == CONSEC_DAYS:
+        if any(x is None for x in rows_990):
+            sample_ok = False
+            missing = [r["date"] for r, x in zip(rows_880, rows_990) if x is None]
+            reason = f"511990 在对齐日期缺行：{'/'.join(missing)}"
+        else:
+            below_880 = all(float(r["value"]) < ALERT_THRESH_BP for r in rows_880)
+            below_990 = all(float(x["value"]) < ALERT_THRESH_BP for x in rows_990
+                            if x is not None)
+            if below_880 and below_990:
+                if exdiv_recent:
+                    silent = True
+                    reason = f"触发但末 {CONSEC_DAYS} 日含除权修复行 → 除权窗静默"
+                else:
+                    triggered = True
+            elif below_880 or below_990:
+                reason = "单基金越线（不同向），未触发"
     return {
         "asof": asof,
         "rows_880": rows_880,
@@ -728,6 +861,8 @@ def money_etf_state(data_root: Path, today: str | None = None) -> dict[str, Any]
         "triggered": triggered,
         "silent": silent,
         "reason": reason,
+        "window_gap_days": window_gap_days,
+        "window_calendar": window_calendar,
         "poisoned_recent": _read_poison_sidecar(data_root, today or asof),
         "index": _index_daily_chg(data_root, asof=asof),
         "shibor": _shibor_1w_move(data_root, asof=asof),
@@ -761,6 +896,8 @@ def classify_state(state: dict[str, Any]) -> str:
     index_chg = index["chg_pct"] if index else None
     shibor_d = shibor["chg_bp"] if shibor else None
     cn10y_d = cn10y["chg_bp"] if cn10y else None
+    # 三腿语境均为未舍入原始值参与比较（D-M12）；展示两位小数——一位小数会把
+    # 2.99bp 显示成「+3.0bp」却不判 risk-off，读者对不上账
     risk_off = (index_chg is not None and index_chg <= -0.5) or \
                (shibor_d is not None and shibor_d >= 3.0) or \
                (cn10y_d is not None and cn10y_d >= CN10Y_RISKOFF_UP_BP)
@@ -768,9 +905,9 @@ def classify_state(state: dict[str, Any]) -> str:
               (shibor_d is not None and shibor_d <= 1.0)
     ctx = (f"上证{index_chg:+.2f}%（{index['date']}）"
            if index else "上证读数缺") + \
-          (f"；Shibor 1W {shibor['value_pct']:.3f}%（{shibor_d:+.1f}bp，"
+          (f"；Shibor 1W {shibor['value_pct']:.3f}%（{shibor_d:+.2f}bp，"
            f"{shibor['date']}）" if shibor else "；Shibor 读数缺") + \
-          (f"；10Y 国债 {cn10y['value_pct']:.3f}%（{cn10y_d:+.1f}bp，"
+          (f"；10Y 国债 {cn10y['value_pct']:.3f}%（{cn10y_d:+.2f}bp，"
            f"{cn10y['date']}）" if cn10y else "；10Y 国债读数缺")
     if risk_off:
         return (f"⚠️ 触发，{ctx} → risk-off 挤赎嫌疑（2016-12 型：股跌/钱荒/"

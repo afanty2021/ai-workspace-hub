@@ -91,13 +91,11 @@ class ComputePremiumTests(unittest.TestCase):
         self.assertEqual(diag["nav_missing"], [])
 
     def test_repair_failure_poisoned_not_recorded(self) -> None:
-        # A-I1 二次修根回归：除权标签日已是除权后价格（修复救不回）→ 修复后
-        # -108bp=修复失败（价/净值基准错位）。原 ±50bp 守卫把它静默丢弃（C1
-        # 病灶）；修复波一度把它当「真实极端读数照记」锁成预期落行——2026-11-28
-        # 评审 A-I1 定谳：−108bp 是价/净值基准错位，不是温度计要抓的行情
-        # （基线 P5/P95=±3bp），按修复行 ±30bp 收紧=弃行显式缺行（diag+missing
-        # +sidecar 可见），Q-20261128-03 ② 价/净值联合判定落地后 reason 再细化。
-        closes = [{"date": "2025-12-30", "close": 100.10}]
+        # A-I1 二次修根回归：标签日两种基准都对不上（对当日净值 −44bp、对前一日
+        # 净值 −158bp，均超 ±30bp）=价/净值基准错位 → 弃行显式缺行（diag+missing
+        # +sidecar 可见）。2026-11-30 评审 A-I2 后本例改用「两种基准都救不回」的
+        # 夹具——原夹具（收盘 100.10）实为价/净值同日除权，见下一例。
+        closes = [{"date": "2025-12-30", "close": 99.60}]
         navs = [{"date": "2025-12-27", "nav": 101.1966},
                 {"date": "2025-12-30", "nav": 100.0442}]
         rows, diag = ump.compute_premiums(closes, navs)
@@ -105,9 +103,169 @@ class ComputePremiumTests(unittest.TestCase):
         self.assertEqual(len(diag["poisoned"]), 1)
         p = diag["poisoned"][0]
         self.assertEqual(p["date"], "2025-12-30")
-        self.assertAlmostEqual(p["prem_bp"], _prem(100.10, 101.1966), places=4)
-        self.assertAlmostEqual(p["prem_bp"], -108.36, places=2)
+        self.assertAlmostEqual(p["prem_bp"], _prem(99.60, 101.1966), places=4)
+        self.assertAlmostEqual(p["prem_bp"], -157.77, places=2)
         self.assertIn("修复失败", p["reason"])
+
+    def test_same_day_exdiv_recorded_as_is(self) -> None:
+        # 2026-11-30 评审 A-I2：价/净值同日除权（上轮 F-C）——收盘已在除权后
+        # 价位，对当日净值 +5.6bp 即真实读数；原强制用前一日净值「修复」得
+        # −108bp 再按修复失败弃行，丢掉一行有效读数。修根=标签日先看对当日净值
+        # 是否已在正常带，已对齐则照记不修不标。
+        closes = [{"date": "2025-12-30", "close": 100.10}]
+        navs = [{"date": "2025-12-27", "nav": 101.1966},
+                {"date": "2025-12-30", "nav": 100.0442}]
+        rows, diag = ump.compute_premiums(closes, navs)
+        self.assertEqual([r["date"] for r in rows], ["2025-12-30"])
+        self.assertAlmostEqual(rows[0]["prem_bp"], _prem(100.10, 100.0442), places=4)
+        self.assertAlmostEqual(rows[0]["prem_bp"], 5.58, places=2)
+        self.assertFalse(rows[0]["exdiv"])
+        self.assertEqual(rows[0]["nav"], 100.0442)
+        self.assertEqual(diag["poisoned"], [])
+
+    def test_price_leads_nav_one_day_repaired_forward(self) -> None:
+        # 2026-11-30 评审 A-I2 形态①：价格先于净值除权一日——12-29（标签日前
+        # 一日）收盘已在除权后价位，对当日（仍含权）净值 −113bp 假折价原无标记
+        # 落盘；标签日 12-30 反被强制修复成 −110bp 弃为「修复失败」。修根=前向
+        # 对价：最早错位行用标签日净值（+0.6bp，标 exdiv-repair），标签日照记。
+        closes = [{"date": "2025-12-26", "close": 101.19},
+                  {"date": "2025-12-29", "close": 100.05},
+                  {"date": "2025-12-30", "close": 100.07},
+                  {"date": "2025-12-31", "close": 100.075}]
+        navs = [{"date": "2025-12-26", "nav": 101.197},
+                {"date": "2025-12-29", "nav": 101.1966},
+                {"date": "2025-12-30", "nav": 100.0442},
+                {"date": "2025-12-31", "nav": 100.0581}]
+        rows, diag = ump.compute_premiums(closes, navs)
+        by = {r["date"]: r for r in rows}
+        self.assertEqual(sorted(by), ["2025-12-26", "2025-12-29", "2025-12-30",
+                                      "2025-12-31"])
+        self.assertAlmostEqual(by["2025-12-29"]["prem_bp"],
+                               _prem(100.05, 100.0442), places=4)   # +0.58 非假折价
+        self.assertTrue(by["2025-12-29"]["exdiv"])
+        self.assertIn("exdiv-repair", by["2025-12-29"]["note"])
+        self.assertIn("nav_raw=101.1966", by["2025-12-29"]["note"])
+        self.assertAlmostEqual(by["2025-12-30"]["prem_bp"],
+                               _prem(100.07, 100.0442), places=4)   # 标签日照记
+        self.assertFalse(by["2025-12-30"]["exdiv"])
+        self.assertAlmostEqual(by["2025-12-26"]["prem_bp"],
+                               _prem(101.19, 101.197), places=4)
+        self.assertAlmostEqual(by["2025-12-31"]["prem_bp"],
+                               _prem(100.075, 100.0581), places=4)
+        self.assertEqual(diag["poisoned"], [])
+        # 负例：标签日前一日的真实 −60bp 折价不是领先形态（对标签日净值 +55bp
+        # 不在正常带）→ 照记不修不弃
+        closes_real = [{"date": "2025-12-29", "close": 100.59},
+                       {"date": "2025-12-30", "close": 101.192},
+                       {"date": "2025-12-31", "close": 100.075}]
+        rows, diag = ump.compute_premiums(closes_real, NAVS_880)
+        by = {r["date"]: r for r in rows}
+        self.assertAlmostEqual(by["2025-12-29"]["prem_bp"], _prem(100.59, 101.1966),
+                               places=4)
+        self.assertFalse(by["2025-12-29"]["exdiv"])
+        self.assertTrue(by["2025-12-30"]["exdiv"])
+        self.assertEqual(diag["poisoned"], [])
+
+    def test_price_leads_nav_two_days_step_day_repaired_rest_poisoned(self) -> None:
+        # 形态①换位（领先两日）：价格除权日 12-25 前向修复，其后至标签日前一日
+        # （12-26/12-29）=错位期逐行弃行（与「标签日修复+错位期弃行」镜像）
+        closes = [{"date": "2025-12-25", "close": 100.05},
+                  {"date": "2025-12-26", "close": 100.06},
+                  {"date": "2025-12-29", "close": 100.06},
+                  {"date": "2025-12-30", "close": 100.07}]
+        navs = [{"date": "2025-12-24", "nav": 101.198},
+                {"date": "2025-12-25", "nav": 101.197},
+                {"date": "2025-12-26", "nav": 101.197},
+                {"date": "2025-12-29", "nav": 101.1966},
+                {"date": "2025-12-30", "nav": 100.0442}]
+        rows, diag = ump.compute_premiums(closes, navs)
+        self.assertEqual([r["date"] for r in rows], ["2025-12-25", "2025-12-30"])
+        self.assertTrue(rows[0]["exdiv"])
+        self.assertEqual([p["date"] for p in diag["poisoned"]],
+                         ["2025-12-26", "2025-12-29"])
+        self.assertIn("价先于净值除权", diag["poisoned"][0]["reason"])
+
+    def test_price_lags_four_days_zone_poisons_until_aligned(self) -> None:
+        # 2026-11-30 评审 A-I2 形态②：价格迟 4 个交易日才除权——原固定 2 日调整
+        # 窗只罩 L+1/L+2，L+3（01-05）+113bp 假溢价无标记落盘。修根=错位期不设
+        # 固定窗：标签日修复后，读数回到 ±30bp 内之前每一行弃行。
+        closes = [{"date": "2025-12-29", "close": 101.195},
+                  {"date": "2025-12-30", "close": 101.192},   # 标签日
+                  {"date": "2025-12-31", "close": 101.19},
+                  {"date": "2026-01-02", "close": 101.19},
+                  {"date": "2026-01-05", "close": 101.19},    # 原 L+3 逃逸行
+                  {"date": "2026-01-06", "close": 100.08},    # 价格除权日
+                  {"date": "2026-01-07", "close": 100.09}]
+        navs = [{"date": "2025-12-29", "nav": 101.1966},
+                {"date": "2025-12-30", "nav": 100.0442},
+                {"date": "2025-12-31", "nav": 100.0581},
+                {"date": "2026-01-02", "nav": 100.06},
+                {"date": "2026-01-05", "nav": 100.07},
+                {"date": "2026-01-06", "nav": 100.08},
+                {"date": "2026-01-07", "nav": 100.09}]
+        rows, diag = ump.compute_premiums(closes, navs)
+        self.assertEqual([r["date"] for r in rows],
+                         ["2025-12-29", "2025-12-30", "2026-01-06", "2026-01-07"])
+        self.assertTrue(rows[1]["exdiv"])                    # 标签日修复行保留
+        self.assertEqual([p["date"] for p in diag["poisoned"]],
+                         ["2025-12-31", "2026-01-02", "2026-01-05"])
+        self.assertIn("调整窗", diag["poisoned"][0]["reason"])
+        self.assertIn("2025-12-30", diag["poisoned"][0]["reason"])  # 点名标签日
+        self.assertAlmostEqual([r for r in rows if r["date"] == "2026-01-06"][0]
+                               ["prem_bp"], 0.0, places=4)   # 对齐后首日照记
+
+    def test_misalignment_zone_open_ended_poisons_all(self) -> None:
+        # 形态②极端：价格到窗尾仍未除权——错位期不闭合，其后每一行弃行可见
+        # （原「窗后按 as-is 落盘」的逃逸面不再存在）
+        closes = [{"date": "2025-12-29", "close": 101.195},
+                  {"date": "2025-12-30", "close": 101.192},
+                  {"date": "2025-12-31", "close": 101.19},
+                  {"date": "2026-01-02", "close": 101.19},
+                  {"date": "2026-01-05", "close": 101.19}]
+        navs = [{"date": "2025-12-29", "nav": 101.1966},
+                {"date": "2025-12-30", "nav": 100.0442},
+                {"date": "2025-12-31", "nav": 100.0581},
+                {"date": "2026-01-02", "nav": 100.06},
+                {"date": "2026-01-05", "nav": 100.07}]
+        rows, diag = ump.compute_premiums(closes, navs)
+        self.assertEqual([r["date"] for r in rows], ["2025-12-29", "2025-12-30"])
+        self.assertEqual(len(diag["poisoned"]), 3)
+
+    def test_repair_fail_threshold_exact_boundaries(self) -> None:
+        # 2026-11-30 评审 r2 复验 X03/X04s 零锁补锁：±30bp 守卫严格 >（恰 30.00
+        # 照记、30.01 弃行）；常量同步漂移 30→29/31 各有一个用例红。
+        def repaired_row(close: float) -> tuple[list, dict]:
+            navs = [{"date": "2025-12-27", "nav": 101.1966},
+                    {"date": "2025-12-30", "nav": 100.0442}]
+            return ump.compute_premiums([{"date": "2025-12-30", "close": close}], navs)
+        # 对前一日净值恰 +30.00bp（101.1966×1.0030）→ 照记；+30.01 → 弃行
+        base = 101.1966
+        rows, diag = repaired_row(round(base * 1.0030, 4))
+        self.assertEqual(len(rows), 1)                      # X03：>= 会把恰等行误弃
+        self.assertAlmostEqual(rows[0]["prem_bp"], 30.0, places=2)
+        rows, diag = repaired_row(round(base * 1.003001, 4))
+        self.assertEqual(rows, [])                          # 越带一侧照弃
+        self.assertIn("修复失败", diag["poisoned"][0]["reason"])
+        rows, _ = repaired_row(round(base * 1.00305, 4))    # +30.5：常量漂到 31 时漏网
+        self.assertEqual(rows, [])
+        rows, _ = repaired_row(round(base * 1.00295, 4))    # +29.5：常量漂到 29 时误弃
+        self.assertEqual(len(rows), 1)
+
+    def test_misalignment_zone_closes_exactly_at_30bp(self) -> None:
+        # 错位期闭合判据 <=30bp：标签日后一行恰 +30.00 → 闭合照记；+30.01 → 弃行
+        def zone_row(close_next: float) -> tuple[list, dict]:
+            closes = [{"date": "2025-12-30", "close": 101.192},
+                      {"date": "2025-12-31", "close": close_next}]
+            navs = [{"date": "2025-12-29", "nav": 101.1966},
+                    {"date": "2025-12-30", "nav": 100.0442},
+                    {"date": "2025-12-31", "nav": 100.0581}]
+            return ump.compute_premiums(closes, navs)
+        rows, diag = zone_row(round(100.0581 * 1.0030, 4))
+        self.assertEqual([r["date"] for r in rows], ["2025-12-30", "2025-12-31"])
+        self.assertEqual(diag["poisoned"], [])
+        rows, diag = zone_row(round(100.0581 * 1.003001, 4))
+        self.assertEqual([r["date"] for r in rows], ["2025-12-30"])
+        self.assertIn("错位期", diag["poisoned"][0]["reason"])
 
     def test_repair_failure_within_30bp_still_recorded(self) -> None:
         # A-I1 边界：修复行 |bp| ≤30 照记（真除权窗的正常读数域不受收紧影响）
@@ -245,15 +403,23 @@ class ComputePremiumTests(unittest.TestCase):
         # I-11：回落幅度跨 EXDIV_MIN_DROP_RATIO 两侧行为翻转。ratio 是浮点
         # 比较，「恰等」在 float 语义下无歧义点——取阈值两侧 1e-8 夹逼的两点
         # （0.05000001 ≥ 0.0005 修复 / 0.04999999 < 0.0005 不修复）。
+        # 2026-11-30 A-I2 后标签日先看对当日净值是否已在 ±30bp 内：阈值附近
+        # 回落只有 5bp，收盘=当日净值或前一日净值都落在带内、不再修复，原夹具
+        # 区分不出阈值两侧。改用带真实溢价 +28bp 的收盘：as-is +33bp 超带 →
+        # 成标签日则对前一日净值修复回带内（+28，标 exdiv）；不成标签日照记
+        # +33 不标——阈值两侧行为翻转。（溢价再大会两侧都超带，恒弃行，同样
+        # 区分不出。）
         def rows_for(nav_today: float) -> tuple[list, dict]:
             navs = [{"date": "2026-01-02", "nav": 100.0},
                     {"date": "2026-01-05", "nav": nav_today}]
-            return ump.compute_premiums([{"date": "2026-01-05", "close": nav_today}],
+            return ump.compute_premiums([{"date": "2026-01-05", "close": 100.28}],
                                         navs)
         rows_hi, _ = rows_for(100.0 - 0.05000001)   # 回落 0.05000001/100 ≥ 阈值 → 修复
         rows_lo, _ = rows_for(100.0 - 0.04999999)   # 回落 0.04999999/100 < 阈值 → 不修复
         self.assertTrue(rows_hi[0]["exdiv"])
+        self.assertAlmostEqual(rows_hi[0]["prem_bp"], 28.0, places=2)   # 真实溢价保留
         self.assertFalse(rows_lo[0]["exdiv"])
+        self.assertAlmostEqual(rows_lo[0]["prem_bp"], 33.02, places=2)
 
     def test_nan_close_rejected_in_compute(self) -> None:
         # 原实现 NaN 穿透 compute（abs(nan)>50 为 False）到 append_record 才
@@ -317,8 +483,42 @@ class UpsertIdempotencyTests(unittest.TestCase):
         self.assertEqual(len(fixed), 2)  # 覆盖不增行
         self.assertEqual([r["value"] for r in fixed],
                          [r["prem_bp"] for r in rows])  # 坏值被重算值替换
-        self.assertTrue(any("Repair" in ln and "覆盖写 2 行" in ln
+        self.assertTrue(any("Repair" in ln and "写 2 行（覆盖 2/新增 0" in ln
                             for ln in logged), logged)
+
+    def test_repair_declaration_splits_new_and_overwritten(self) -> None:
+        # D-M4（2026-11-30 评审）：--force 申报区分新增/覆盖并写明申报窗。
+        rows, _ = ump.compute_premiums(CLOSES_990, [], fixed_nav=100.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ump.upsert_premiums(root, ump.PREM_511990_SERIES, ump.NAME_511990,
+                                "mootdx+nav100anchor", rows[:1])  # 先落第 1 日
+            extra = dict(rows[1], date="1990-01-31")  # 全新日期=新增行
+            with patch("update_money_etf_premium.log") as fake_log:
+                ump.upsert_premiums(root, ump.PREM_511990_SERIES,
+                                    ump.NAME_511990, "mootdx+nav100anchor",
+                                    [rows[0], extra], repair=True)
+                logged = [str(c.args[0]) for c in fake_log.call_args_list]
+        self.assertTrue(any("覆盖 1/新增 1" in ln for ln in logged), logged)
+        self.assertTrue(any("申报全 2 日" in ln for ln in logged), logged)
+
+    def test_repair_declaration_names_last_ten_when_long(self) -> None:
+        # D-M4：>10 日申报截末 10 日且报总数，不再伪装成全量清单。
+        rows, _ = ump.compute_premiums(CLOSES_990, [], fixed_nav=100.0)
+        stamped = [dict(rows[0], date=f"1990-01-{d:02d}") for d in range(1, 13)]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("update_money_etf_premium.log") as fake_log:
+            ump.upsert_premiums(Path(tmp), ump.PREM_511990_SERIES,
+                                ump.NAME_511990, "mootdx+nav100anchor",
+                                stamped, repair=True)
+            logged = [str(c.args[0]) for c in fake_log.call_args_list]
+        decl = next(ln for ln in logged if "Repair" in ln)
+        self.assertIn("写 12 行（覆盖 0/新增 12", decl)
+        self.assertIn("申报末 10 日，全 12 日", decl)
+        self.assertNotIn("1990-01-01/", decl)  # F07：[-11:] 会把首日带回来
+        self.assertNotIn("1990-01-02", decl)
+        self.assertIn("1990-01-03/", decl)     # F06：[-9:] 会把边界日挤出去
+        self.assertIn("1990-01-12", decl)
 
     def test_update_511990_repair_skips_intraday_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, \
@@ -326,6 +526,33 @@ class UpsertIdempotencyTests(unittest.TestCase):
                       return_value=CLOSES_990) as fake_bars:
             ump.update_511990(Path(tmp), days=30, repair=True)
         self.assertFalse(fake_bars.call_args.kwargs["intraday_gate"])
+
+    def test_both_legs_default_gate_on_and_repair_off(self) -> None:
+        # B-I1：两腿旗标逐腿锁——511880 腿原无任何断言；缺省（非 --force）两腿
+        # intraday_gate=True，repair 透传 upsert(overwrite=False)。原 update_511880
+        # 调用从不断言旗标，把 repair 接线摘掉全量仍绿。
+        calls: list[tuple[str, dict]] = []
+
+        def bars(code, offset, **kwargs):
+            calls.append((code, kwargs))
+            return CLOSES_880 if code == "511880" else CLOSES_990
+
+        for force in (False, True):
+            calls.clear()
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch("update_money_etf_premium._mootdx_bars", side_effect=bars), \
+                    patch("update_money_etf_premium.requests.get",
+                          return_value=_pingzhong_response(NAVS_880)), \
+                    patch("update_money_etf_premium.time.sleep"), \
+                    patch("update_money_etf_premium.upsert_premiums",
+                          return_value={"imported": 0, "skipped": 0}) as up:
+                ump.update_511880(Path(tmp), days=30, repair=force)
+                ump.update_511990(Path(tmp), days=30, repair=force)
+            self.assertEqual([c for c, _ in calls], ["511880", "511990"])
+            for _, kw in calls:
+                self.assertEqual(kw["intraday_gate"], not force)
+            self.assertEqual([c.kwargs["repair"] for c in up.call_args_list],
+                             [force, force])
 
 
 class _FakeFrame:
@@ -360,9 +587,14 @@ class IntradayGateTests(unittest.TestCase):
 
     def test_intraday_tail_dropped(self) -> None:
         from datetime import datetime
-        out = ump._drop_intraday_tail(self._rows("2026-11-27"),
-                                      datetime(2026, 11, 27, 10, 0), "511990")
+        with patch("update_money_etf_premium.log") as fake_log:
+            out = ump._drop_intraday_tail(self._rows("2026-11-27"),
+                                          datetime(2026, 11, 27, 10, 0), "511990")
         self.assertEqual([r["date"] for r in out], ["2026-11-25", "2026-11-26"])
+        # G25（2026-11-30 评审 B-M4）：丢弃必须可见——Warning 被删则丢弃不可见
+        logged = [str(c.args[0]) for c in fake_log.call_args_list]
+        self.assertTrue(any("丢弃末根" in ln and "Warning" in ln for ln in logged),
+                        logged)
 
     def test_tail_kept_at_cutover_boundary(self) -> None:
         # 恰等 15:05 边界（I-11 族）：<15:05 才丢，>= 保留
@@ -402,6 +634,80 @@ class IntradayGateTests(unittest.TestCase):
                                    intraday_gate=False)
         self.assertEqual(len(out), 2)
 
+    def test_mootdx_bars_sorts_descending_frame(self) -> None:
+        # r3 补锁（2026-11-30 评审 B 席 G22 族复验 G24）：mootdx bars 实际返回
+        # 降序帧（最新在前），rows.sort 摘除后「末根」=最老一根——盘中闸门丢错行、
+        # 动态 bar 被当收盘落盘。原夹具只给升序帧，删 sort 全量仍绿。
+        from datetime import datetime
+        desc = _FakeFrame([{"datetime": "2026-11-27", "close": 100.5},
+                           {"datetime": "2026-11-26", "close": 100.0}])
+        with patch("update_money_etf_premium._mootdx_call", return_value=desc):
+            intraday = ump._mootdx_bars("511990", offset=90,
+                                        now=datetime(2026, 11, 27, 10, 0))
+            after = ump._mootdx_bars("511990", offset=90,
+                                     now=datetime(2026, 11, 27, 15, 6))
+        self.assertEqual([r["date"] for r in intraday], ["2026-11-26"])  # 丢的是今日那根
+        self.assertEqual([r["date"] for r in after], ["2026-11-26", "2026-11-27"])
+        self.assertEqual([r["close"] for r in after], [100.0, 100.5])   # 升序=日期↔价不串位
+
+    # ---- 2026-11-30 max 评审 B-I1：生产接线零锁补锁（「点锁不是面锁」） ----
+    @staticmethod
+    def _two_bar_frame() -> "_FakeFrame":
+        return _FakeFrame([{"datetime": "2026-11-26", "close": 100.0},
+                           {"datetime": "2026-11-27", "close": 100.5}])
+
+    def test_production_clock_now_none_reads_beijing_wall_clock(self) -> None:
+        # 生产形态是 _mootdx_bars(now=None)：闸门必须走 _now_cn()。原测试全部
+        # 注入 now，B 席把 now=None 改成「闸门关」全量仍绿——18:10 前盘中跑会把
+        # 动态 bar 当收盘写死（I-6 +3.0bp 不可自愈案）。
+        from datetime import datetime
+        with patch("update_money_etf_premium._mootdx_call",
+                   return_value=self._two_bar_frame()), \
+                patch("update_money_etf_premium._now_cn",
+                      return_value=datetime(2026, 11, 27, 10, 0)) as fake_now:
+            out = ump._mootdx_bars("511990", offset=90)   # 不传 now=生产调用
+        fake_now.assert_called_once_with()
+        self.assertEqual([r["date"] for r in out], ["2026-11-26"])
+
+    def test_production_clock_1504_still_dropped_1505_kept(self) -> None:
+        # 生产时钟路径下的边界：15:04 仍丢、15:05 保留（与显式注入边界同义，
+        # 锁的是「生产路径也吃同一个 INTRADAY_CUTOVER」）
+        from datetime import datetime
+        for hhmm, kept in (((15, 4), False), ((15, 5), True)):
+            with patch("update_money_etf_premium._mootdx_call",
+                       return_value=self._two_bar_frame()), \
+                    patch("update_money_etf_premium._now_cn",
+                          return_value=datetime(2026, 11, 27, *hhmm)):
+                out = ump._mootdx_bars("511880", offset=90)
+            self.assertEqual(len(out), 2 if kept else 1, hhmm)
+
+    def test_now_cn_is_beijing_wall_clock_on_utc_host(self) -> None:
+        # CN_TZ 显式时区：宿主 TZ=UTC 时 _now_cn 仍是北京墙钟（+0800），
+        # 否则 UTC 机器上 18:10 批量会被判成盘后、闸门失效。
+        # 冻结安全（2026-11-30 评审 A-I4，freeze_date_sweep 周检自查抓到）：
+        # 期望值不得取自父进程 datetime——被 _freeze_date_plugin 冻结，而子进程
+        # 读真钟，原写法（父进程算北京小时去对子进程）周检必假红。改由子进程
+        # 自带 epoch 真钟对拍（time.time() 不在插件替换面内）。
+        import os
+        import subprocess
+        import sys
+        code = ("import sys, time; sys.path.insert(0, %r); "
+                "import update_money_etf_premium as u; "
+                "t0 = time.time(); n = u._now_cn(); t1 = time.time(); "
+                "print(n.strftime('%%z %%Y-%%m-%%d %%H'), n.timestamp(), t0, t1)"
+                % str(Path(ump.__file__).parent))
+        env = {k: v for k, v in os.environ.items() if k != "FREEZE_ISO"}
+        env.update(TZ="UTC", PYTHONDONTWRITEBYTECODE="1")
+        res = subprocess.run([sys.executable, "-c", code], env=env,
+                             capture_output=True, text=True, timeout=120)
+        offset, _day, hour, ts, t0, t1 = res.stdout.strip().splitlines()[-1].split()
+        ts, t0, t1 = float(ts), float(t0), float(t1)
+        self.assertEqual(offset, "+0800", res.stdout + res.stderr)
+        self.assertTrue(t0 - 1 <= ts <= t1 + 1, (ts, t0, t1))   # 时值=当下
+        if int(t0) // 3600 == int(t1) // 3600:                  # 跨整点瞬间不断言小时
+            utc_hour = int(t0) // 3600 % 24
+            self.assertEqual(int(hour), (utc_hour + 8) % 24, res.stdout)
+
 
 class NavFallbackTests(unittest.TestCase):
     def test_auto_fallback_to_lsjz_marks_real_source(self) -> None:
@@ -416,12 +722,17 @@ class NavFallbackTests(unittest.TestCase):
                 patch("update_money_etf_premium._mootdx_bars",
                       return_value=CLOSES_880), \
                 patch("update_money_etf_premium.requests.get", side_effect=_get), \
-                patch("update_money_etf_premium.time.sleep"):
+                patch("update_money_etf_premium.time.sleep"), \
+                patch("update_money_etf_premium.log") as fake_log:
             root = Path(tmp)
             stats = ump.update_511880(root, days=30)
         self.assertEqual(stats["imported"], 3)
         self.assertEqual(stats["source"], "lsjz+mootdx")  # 实际源=备份位
         self.assertEqual(stats["poisoned"], [])
+        # W08（2026-11-30 评审 B-M4）：单源失败降级必须告警——len(errors)==1
+        # 判据被改宽（==2）则降级静默，读数方不知道用的是备份源
+        logged = [str(c.args[0]) for c in fake_log.call_args_list]
+        self.assertTrue(any("部分源失败已降级" in ln for ln in logged), logged)
 
     def test_lsjz_request_params_locked(self) -> None:
         # B-M-B2：取数层 mock 原按 URL 子串匹配不锁参数（fundCode/pageSize/
@@ -481,6 +792,57 @@ class NavFallbackTests(unittest.TestCase):
         self.assertEqual(kwargs["symbol"], "511990")
         self.assertEqual(kwargs["frequency"], 9)
         self.assertEqual(kwargs["offset"], 90)
+
+    def test_lsjz_pages_formula_and_mootdx_offset_from_days(self) -> None:
+        # B-I5（2026-11-30）：lsjz 页数公式 max((days+40)//20+2, 4) 与 mootdx
+        # offset=max(days+40, 80) 此前零锁——M11 修根（61~79 窗头缺行）可静默回退
+        # 成 days//20+2。逐 days 字面量锁：30→max(5,4)=5 页/offset max(70,80)=80；
+        # 61→(101//20)+2=7 页/offset 101；80→(120//20)+2=8 页/offset 120。
+        for days, pages, offset in ((30, 5, 80), (61, 7, 101), (80, 8, 120)):
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch("update_money_etf_premium._mootdx_bars",
+                          return_value=CLOSES_880) as bars, \
+                    patch("update_money_etf_premium.fetch_nav_rows_pingzhong",
+                          return_value=NAVS_880):
+                ump.update_511880(Path(tmp), days=days)
+                self.assertEqual(bars.call_args.kwargs["offset"], offset, days)
+                with patch("update_money_etf_premium.fetch_nav_rows_pingzhong",
+                           side_effect=RuntimeError("x")), \
+                        patch("update_money_etf_premium.fetch_nav_rows_lsjz",
+                              return_value=NAVS_880) as lsjz:
+                    ump.update_511880(Path(tmp), days=days)
+                self.assertEqual(lsjz.call_args.kwargs["pages"], pages, days)
+
+    def test_prepended_nav_is_single_sorted_earlier_row(self) -> None:
+        # B-I5（2026-11-30）：窗前净值「多带一行」的正序与行数——update_511880
+        # 把 navs.insert(0, r) 改倒序/多带，原无断言全量仍绿（修复波根修可静默
+        # 回退）。锁：传给 compute_premiums 的 navs 恰=窗前行 1 条+窗内行，升序。
+        closes = [{"date": "2025-12-30", "close": 101.192},
+                  {"date": "2025-12-31", "close": 100.075}]
+        nav_all = [{"date": "2025-12-24", "nav": 101.2},
+                   {"date": "2025-12-26", "nav": 101.199},
+                   {"date": "2025-12-29", "nav": 101.1966},
+                   {"date": "2025-12-30", "nav": 100.0442},
+                   {"date": "2025-12-31", "nav": 100.0581}]
+        captured: list = []
+        real = ump.compute_premiums
+
+        def spy(closes_, navs_, **kw):
+            captured.append(list(navs_))
+            return real(closes_, navs_, **kw)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("update_money_etf_premium._mootdx_bars", return_value=closes), \
+                patch("update_money_etf_premium.requests.get",
+                      return_value=_pingzhong_response(
+                          nav_all, day_offsets=[-5, -3, 0, 1, 2])), \
+                patch("update_money_etf_premium.time.sleep"), \
+                patch("update_money_etf_premium.compute_premiums", side_effect=spy):
+            ump.update_511880(Path(tmp), days=30)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual([n["date"] for n in captured[0]],
+                         ["2025-12-29", "2025-12-30", "2025-12-31"])
+        self.assertEqual(captured[0], sorted(captured[0], key=lambda n: n["date"]))
 
     def test_lsjz_pagination_stops_on_duplicate_page(self) -> None:
         # F10/M036：首页 20 行新鲜、次页全重复 → 恰 2 次请求即止（fresh==0=到头）
@@ -582,20 +944,27 @@ class NavFallbackTests(unittest.TestCase):
 
 
 def _write_state_fixture(root: Path, rows_880: list[tuple[str, float, str]],
-                         rows_990: list[tuple[str, float]]) -> None:
+                         rows_990: list[tuple[str, float]],
+                         index_dates: list[str] | None = None) -> None:
     for day, value, note in rows_880:
         append_record(root, series=ump.PREM_511880_SERIES, name="x", date=day,
                       value=value, unit="bp", source="test", note=note)
     for day, value in rows_990:
         append_record(root, series=ump.PREM_511990_SERIES, name="y", date=day,
                       value=value, unit="bp", source="test")
+    if index_dates is not None:  # 交易日历夹具（上证指数序列，A-I1 修根判据源）
+        idx_dir = root / "index" / "series"
+        idx_dir.mkdir(parents=True, exist_ok=True)
+        (idx_dir / "000001.jsonl").write_text(
+            "".join(json.dumps({"date": d, "close": 3000.0}) + "\n"
+                    for d in index_dates), encoding="utf-8")
 
 
 class StateTests(unittest.TestCase):
-    def _state(self, rows_880, rows_990, **kwargs):
+    def _state(self, rows_880, rows_990, index_dates=None, **kwargs):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_state_fixture(root, rows_880, rows_990)
+            _write_state_fixture(root, rows_880, rows_990, index_dates)
             return ump.money_etf_state(root, today="2026-11-27", **kwargs)
 
     def test_trigger_two_days_both_funds(self) -> None:
@@ -639,14 +1008,87 @@ class StateTests(unittest.TestCase):
         self.assertIn("不连续", st["reason"])
         self.assertIn("missing", ump.classify_state(st))
 
-    def test_trigger_window_gap_fourteen_days_still_consecutive(self) -> None:
-        # K6 边界：连续交易日日历 gap 实测最长 11 天（春节+周末）——阈值 14 之
-        # 内不判缺行（恰 14 gap 双越线仍可触发）
+    # 2026-11-30 评审 A-I1：原「日历 gap ≤14 仍算连续」把半修锁成预期——
+    # 511880=[11-12, 11-26] 中间有 10 个交易日缺行，照常触发。修根=接上证指数
+    # 序列当交易日历：两行之间有交易日即不判触发（missing）。
+    _CAL_NOV = ["2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17",
+                "2026-11-18", "2026-11-19", "2026-11-20", "2026-11-23",
+                "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"]
+
+    def test_trigger_window_missing_trading_days_no_trigger(self) -> None:
+        # A-I1 字面形态：末 2 行跨 10 个缺行交易日（日历 gap 14 在旧阈值内）→ missing
         st = self._state(
             [("2026-11-12", -7.0, ""), ("2026-11-26", -7.0, "")],
-            [("2026-11-12", -7.0, ), ("2026-11-26", -7.0, )])
+            [("2026-11-12", -7.0, ), ("2026-11-26", -7.0, )], self._CAL_NOV)
+        self.assertFalse(st["triggered"])
+        self.assertFalse(st["sample_ok"])
+        self.assertIn("不连续", st["reason"])
+        self.assertEqual(st["window_gap_days"], 9)    # 结构化字段，不吃 reason 子串
+        self.assertEqual(st["window_calendar"], "000001 交易日序列")
+        self.assertIn("missing", ump.classify_state(st))
+
+    def test_trigger_window_one_missing_trading_day_no_trigger(self) -> None:
+        # A-I1 实录形态：511880=[11-25, 11-27]（11-26 被弃/缺行）gap=2 → 原触发
+        st = self._state(
+            [("2026-11-25", -7.0, ""), ("2026-11-27", -7.0, "")],
+            [("2026-11-25", -7.0, ), ("2026-11-27", -7.0, )], self._CAL_NOV)
+        self.assertFalse(st["triggered"])
+        self.assertFalse(st["sample_ok"])
+        self.assertEqual(st["window_gap_days"], 1)
+        self.assertIn("2026-11-25→2026-11-27", st["reason"])
+
+    def test_trigger_window_weekend_adjacent_triggers(self) -> None:
+        # 真相邻（周五→周一，日历 gap 3）：日历里两行之间无交易日 → 照常触发
+        cal = ["2026-11-26", "2026-11-27", "2026-11-30"]
+        st = self._state(
+            [("2026-11-27", -7.0, ""), ("2026-11-30", -7.0, "")],
+            [("2026-11-27", -7.0, ), ("2026-11-30", -7.0, )], cal)
         self.assertTrue(st["triggered"])
-        self.assertNotIn("不连续", st["reason"])
+        self.assertEqual(st["window_gap_days"], 0)
+        self.assertTrue(st["sample_ok"])
+        self.assertEqual(st["reason"], "")
+
+    def test_trigger_window_long_holiday_adjacent_triggers(self) -> None:
+        # 春节型：日历 gap 12 但指数序列证明中间无交易日 → 相邻，触发
+        cal = ["2026-02-13", "2026-02-25"]
+        st = self._state(
+            [("2026-02-13", -7.0, ""), ("2026-02-25", -7.0, "")],
+            [("2026-02-13", -7.0, ), ("2026-02-25", -7.0, )], cal)
+        self.assertTrue(st["triggered"])
+        self.assertEqual(st["window_gap_days"], 0)
+
+    def test_trigger_window_calendar_unavailable_falls_back_to_gap(self) -> None:
+        # 降级面（换位形态）：指数序列缺失 / 未覆盖到读数日 → 日历不可用，退回
+        # 日历间隔判据并把降级口径写进 reason（不静默冒充已核过日历）
+        st = self._state(
+            [("2026-11-12", -7.0, ""), ("2026-11-26", -7.0, "")],
+            [("2026-11-12", -7.0, ), ("2026-11-26", -7.0, )])  # 无指数文件
+        self.assertTrue(st["triggered"])   # 旧判据：gap 14 ≤ 14 仍触发
+        self.assertIsNone(st["window_gap_days"])
+        self.assertEqual(st["window_calendar"], "日历间隔")
+        # 指数序列陈旧（末行 11-20 < 读数日 11-26）= 日历未覆盖，同样降级
+        st = self._state(
+            [("2026-11-12", -7.0, ""), ("2026-11-26", -7.0, "")],
+            [("2026-11-12", -7.0, ), ("2026-11-26", -7.0, )],
+            ["2026-11-12", "2026-11-13", "2026-11-20"])
+        self.assertTrue(st["triggered"])
+        self.assertIsNone(st["window_gap_days"])
+        # 降级后超 14 日照旧 missing（旧防线原样保留）
+        st = self._state(
+            [("2026-11-05", -7.0, ""), ("2026-11-27", -7.0, "")],
+            [("2026-11-05", -7.0, ), ("2026-11-27", -7.0, )])
+        self.assertFalse(st["triggered"])
+        self.assertFalse(st["sample_ok"])
+        self.assertIn("降级", st["reason"])
+        # r3 补锁（B 席 T01s 同步漂移：14→15 且字面锁同改原全量绿）：降级判据
+        # 的行为边界——gap 恰 14 仍触发（上方第一例），gap 恰 15 即 missing
+        st = self._state(
+            [("2026-11-12", -7.0, ""), ("2026-11-27", -7.0, "")],
+            [("2026-11-12", -7.0, ), ("2026-11-27", -7.0, )])
+        self.assertFalse(st["triggered"])
+        self.assertFalse(st["sample_ok"])
+        self.assertIn("日历 gap 15 日>14", st["reason"])
+        self.assertIn("降级", st["reason"])
 
     def test_alert_threshold_equal_boundary_not_triggered(self) -> None:
         # I-11：恰等阈值不越线（触发判据为严格 <）
@@ -743,10 +1185,10 @@ class StateTests(unittest.TestCase):
             st = ump.money_etf_state(root, today="2026-11-27")
         self.assertEqual(st["asof"], "2026-11-26")
         self.assertEqual(st["index"]["date"], "2026-11-26")
-        self.assertEqual(st["index"]["chg_pct"], 0.01)   # 对齐 T−1（原锁死 +3.73）
+        self.assertAlmostEqual(st["index"]["chg_pct"], 0.0101, places=4)   # 对齐 T−1（原锁死 +3.73）；D-M12 后不先舍入
         self.assertEqual(st["shibor"]["date"], "2026-11-26")
         self.assertEqual(st["shibor"]["value_pct"], 1.367)
-        self.assertEqual(st["shibor"]["chg_bp"], -0.6)   # 对齐 T−1（原锁死 +1.0）
+        self.assertAlmostEqual(st["shibor"]["chg_bp"], -0.6, places=9)   # 对齐 T−1（原锁死 +1.0）
 
     def test_context_without_asof_rows_is_none(self) -> None:
         # 指数/Shibor 序列尚无 ≤asof 的两行 → 语境缺（None），不拿未来行硬凑
@@ -781,7 +1223,7 @@ class StateTests(unittest.TestCase):
                 encoding="utf-8")
             st = ump.money_etf_state(root, today="2026-11-27")
         self.assertIsNotNone(st["index"])
-        self.assertEqual(st["index"]["chg_pct"], 0.01)
+        self.assertAlmostEqual(st["index"]["chg_pct"], 0.0101, places=4)
 
     def test_index_single_row_in_window_is_none(self) -> None:
         # F14/M087：窗内仅 1 行（行数 <2）→ 语境缺 None
@@ -833,6 +1275,58 @@ class StateTests(unittest.TestCase):
                 encoding="utf-8")
             st = ump.money_etf_state(root, today="2026-11-27")
         self.assertIsNone(st["index"])
+
+    def test_cn10y_context_assembled_from_state_with_asof(self) -> None:
+        # B-I4（2026-11-30 评审）：债跌腿生产装配零锁——money_etf_state 里 cn10y
+        # 键摘掉、或 _cn10y_move 不带 asof（吃序列末两行）原全量仍绿。锁：state
+        # 自带 cn10y 且按 asof 对齐——夹具特意放进 11-27 的 +5.0bp 大涨行，
+        # 语境是 11-26 的 +0.2bp。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_state_fixture(
+                root,
+                [("2026-11-25", 1.0, ""), ("2026-11-26", 2.0, "")],
+                [("2026-11-25", 1.0, ), ("2026-11-26", 2.0, )])
+            for d, v in (("2026-11-25", 1.600), ("2026-11-26", 1.602),
+                         ("2026-11-27", 1.652)):
+                append_record(root, series="cn-10y-treasury", name="cn10y",
+                              date=d, value=v, unit="%", source="t")
+            st = ump.money_etf_state(root, today="2026-11-27")
+        self.assertEqual(st["asof"], "2026-11-26")
+        self.assertEqual(st["cn10y"]["date"], "2026-11-26")
+        self.assertAlmostEqual(st["cn10y"]["chg_bp"], 0.2, places=9)
+        # 装配进 classify：同一 state 触发后 11-27 的 +5.0bp 不得把标签翻成 risk-off
+        st["triggered"] = True
+        self.assertIn("方向不明", ump.classify_state(st))
+
+    def test_context_stale_gate_boundary_ten_days(self) -> None:
+        # r3 补锁（2026-11-30 评审 B 席 D19s 同步漂移：CONTEXT_MAX_STALE_DAYS
+        # 10→12 且字面锁同改原全量绿）：陈旧闸的行为边界——末行距 asof 恰 10 日
+        # 仍取用、恰 11 日即语境缺；上证/Shibor/10Y 三腿同一把闸逐腿锁。
+        asof = "2026-11-27"
+        for last, prev, present in (("2026-11-17", "2026-11-16", True),
+                                    ("2026-11-16", "2026-11-13", False)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "index" / "series").mkdir(parents=True)
+                (root / "index" / "series" / "000001.jsonl").write_text(
+                    json.dumps({"date": prev, "close": 3400.0}) + "\n" +
+                    json.dumps({"date": last, "close": 3410.0}) + "\n",
+                    encoding="utf-8")
+                for series in ("shibor-1w", "cn-10y-treasury"):
+                    for d, v in ((prev, 1.500), (last, 1.503)):
+                        append_record(root, series=series, name="ctx", date=d,
+                                      value=v, unit="%", source="test")
+                got = {"index": ump._index_daily_chg(root, asof=asof),
+                       "shibor": ump._shibor_1w_move(root, asof=asof),
+                       "cn10y": ump._cn10y_move(root, asof=asof)}
+            for leg, ctx in got.items():
+                with self.subTest(last=last, leg=leg):
+                    if present:
+                        self.assertIsNotNone(ctx)
+                        self.assertEqual(ctx["date"], last)
+                    else:
+                        self.assertIsNone(ctx)
 
 
 class ClassifyTests(unittest.TestCase):
@@ -920,12 +1414,55 @@ class ClassifyTests(unittest.TestCase):
         self.assertIn("risk-off", text)
         self.assertIn("10Y 国债", text)
         self.assertIn("2026-11-26", text)  # B-M5 同款：日期真渲染非摆设
-        self.assertIn("+3.0bp", text)
+        self.assertIn("+3.00bp", text)     # 展示两位小数（D-M12：与比较同精度）
 
     def test_cn10y_just_below_threshold_not_risk_off(self) -> None:
         text = ump.classify_state(self._state(
             index=None, shibor=None,
             cn10y={"date": "2026-11-26", "value_pct": 1.6, "chg_bp": 2.9}))
+        self.assertIn("方向不明", text)
+
+    def test_cn10y_raw_move_not_rounded_before_compare(self) -> None:
+        # 2026-11-30 评审 D-M12：原 round(Δ,1) 再比较——原始 Δ=2.99bp 舍入成
+        # 3.0 即判债跌（标定窗内多计 2025-01-09 一天：17 天→18 天，与常量注释
+        # 口径不符）。修根=比较用未舍入值，舍入只用于展示（且展示两位小数，
+        # 不再出现「+3.0bp 却不判」的错位）。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for d, v in (("2026-11-26", 1.5900), ("2026-11-27", 1.6199)):
+                append_record(root, series="cn-10y-treasury", name="cn10y",
+                              date=d, value=v, unit="%", source="test")
+            out = ump._cn10y_move(root)
+        self.assertAlmostEqual(out["chg_bp"], 2.99, places=9)   # 原始值不先舍入
+        text = ump.classify_state(self._state(index=None, shibor=None, cn10y=out))
+        self.assertIn("方向不明", text)                         # 2.99 < 3.0 不判债跌
+        self.assertIn("+2.99bp", text)
+        # 同理 Shibor：原始 2.95bp 不因一位小数舍入被抬到 3.0（读真实序列）
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for d, v in (("2026-11-26", 1.5000), ("2026-11-27", 1.5295)):
+                append_record(root, series="shibor-1w", name="s", date=d,
+                              value=v, unit="%", source="test")
+            sh = ump._shibor_1w_move(root)
+        self.assertAlmostEqual(sh["chg_bp"], 2.95, places=9)
+        text = ump.classify_state(self._state(index=None, shibor=sh))
+        self.assertIn("方向不明", text)
+        self.assertIn("+2.95bp", text)
+        # 上证同理：原始 −0.495% 不得被 round(…,2) 抬成 −0.5 判 risk-off
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_state_fixture(root, [("2026-11-25", 1.0, ""), ("2026-11-26", 2.0, "")],
+                                 [("2026-11-25", 1.0, ), ("2026-11-26", 2.0, )],
+                                 ["2026-11-25", "2026-11-26"])
+            (root / "index" / "series" / "000001.jsonl").write_text(
+                json.dumps({"date": "2026-11-25", "close": 3477.23}) + "\n" +
+                json.dumps({"date": "2026-11-26", "close": 3460.07}) + "\n",
+                encoding="utf-8")
+            ix = ump._index_daily_chg(root, asof="2026-11-26")
+        raw = (3460.07 / 3477.23 - 1.0) * 100.0
+        self.assertLess(raw, -0.49)
+        self.assertAlmostEqual(ix["chg_pct"], raw, places=12)
+        text = ump.classify_state(self._state(index=ix, shibor=None))
         self.assertIn("方向不明", text)
 
     def test_cn10y_down_is_not_risk_off(self) -> None:
@@ -950,7 +1487,7 @@ class ClassifyTests(unittest.TestCase):
                               date=d, value=v, unit="%", source="test")
             out = ump._cn10y_move(root)
         self.assertEqual(out["date"], "2026-11-27")
-        self.assertEqual(out["chg_bp"], 0.6)  # (1.5972-1.5912)×100
+        self.assertAlmostEqual(out["chg_bp"], 0.6, places=9)  # (1.5972-1.5912)×100，未舍入原始值
 
     def test_cn10y_move_stale_gate(self) -> None:
         # A-M9 同款：缺 asof 行且超 CONTEXT_MAX_STALE_DAYS → 语境缺（None）
@@ -972,6 +1509,21 @@ class ClassifyTests(unittest.TestCase):
             index={"date": "2026-11-26", "chg_pct": 0.5},
             shibor={"date": "2026-11-26", "value_pct": 1.4, "chg_bp": 1.0}))
         self.assertIn("risk-on", text)
+
+    def test_risk_off_wins_when_risk_on_legs_also_true(self) -> None:
+        # r3 补锁（2026-11-30 评审 B 席 D13：risk-off / risk-on 判定顺序对调，
+        # 同真时标签翻转，原全量绿）：risk-on 两腿（股涨 ≥+0.5% 且 Shibor ≤+1.0bp）
+        # 与债跌腿（10Y ≥+3bp）同时成立 → 必须标 risk-off（挤赎嫌疑取保守侧），
+        # 不得标 risk-on；债跌腿未亮时同一组股/钱读数照常 risk-on（锁优先序非单腿）。
+        both = self._state(
+            index={"date": "2026-11-26", "chg_pct": 0.5},
+            shibor={"date": "2026-11-26", "value_pct": 1.4, "chg_bp": 1.0},
+            cn10y={"date": "2026-11-26", "value_pct": 1.6, "chg_bp": 5.0})
+        text = ump.classify_state(both)
+        self.assertIn("risk-off", text)
+        self.assertNotIn("risk-on", text)
+        both["cn10y"]["chg_bp"] = 2.99
+        self.assertIn("risk-on", ump.classify_state(both))
 
     def test_risk_on_broken_by_shibor_above_one_bp(self) -> None:
         text = ump.classify_state(self._state(
@@ -1061,6 +1613,10 @@ class SidecarTests(unittest.TestCase):
             self.assertEqual(recent[0]["date"], "2026-11-26")
             # 回看窗（14 日历日）外的不提示
             self.assertEqual(ump._read_poison_sidecar(root, today="2026-12-20"), [])
+            # r3 补锁（2026-11-30 评审 B 席 T19：回看窗 14→13 原全量绿）：行为
+            # 边界——recorded_at 起恰 14 日仍提示、恰 15 日不提示
+            self.assertEqual(len(ump._read_poison_sidecar(root, today="2026-12-11")), 1)
+            self.assertEqual(ump._read_poison_sidecar(root, today="2026-12-12"), [])
             # B-M5：空毒行不重写文件（字节不变——「空写入静默清史」形态锁死）
             before = (root / ".state" / "money-etf-poison.json").read_bytes()
             ump._record_poison_sidecar(root, [], today="2026-11-27")
@@ -1133,8 +1689,8 @@ class ConstantLiteralLockTests(unittest.TestCase):
         self.assertEqual(ump.CONSEC_DAYS, 2)
         self.assertEqual(ump.POISON_PREM_BP, 200.0)
         self.assertEqual(ump.REPAIR_FAIL_POISON_BP, 30.0)   # A-I1 修复行收紧
-        self.assertEqual(ump.EXDIV_ADJUST_WINDOW, 2)        # A-I1 F-D 调整窗
-        self.assertEqual(ump.TRIGGER_MAX_DAY_GAP, 14)       # K6 相邻交易日闸
+        self.assertFalse(hasattr(ump, "EXDIV_ADJUST_WINDOW"))  # 2026-11-30 A-I2：固定 2 日调整窗退役（罩不住迟 ≥4 日），改错位期至对齐
+        self.assertEqual(ump.TRIGGER_MAX_DAY_GAP, 14)       # K6 降级判据（交易日历不可用时）
         self.assertEqual(ump.CONTEXT_MAX_STALE_DAYS, 10)    # A-M9 语境陈旧闸
         self.assertEqual(ump.EXDIV_MARK, "exdiv-repair")
         self.assertEqual(ump.EXDIV_MIN_DROP_RATIO, 0.0005)
@@ -1263,6 +1819,84 @@ class MainTests(unittest.TestCase):
         opens = [r for r in rows if r.get("type") == "open"]
         self.assertEqual(opens[0]["kind"], "batch-money-etf")
         self.assertTrue(closes[0]["run_id"].endswith("-batch-money-etf"))
+
+    def test_main_force_overwrites_bad_row_and_skips_gate(self) -> None:
+        # B-I2（2026-11-30 评审）：--force 在 main→update→upsert 全链零锁——main
+        # 不传 repair=、或 update 层不透传 overwrite，原全量仍绿。锁：两腿
+        # intraday_gate=False + 预埋的坏行（盘中误跑写死 +300bp）被重算值覆盖。
+        gates: list = []
+
+        def bars(code, offset, **kwargs):
+            gates.append(kwargs.get("intraday_gate"))
+            return CLOSES_880 if code == "511880" else CLOSES_990
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ump.upsert_premiums(root, ump.PREM_511990_SERIES, ump.NAME_511990,
+                                "mootdx+nav100anchor",
+                                [{"date": "2025-12-30", "prem_bp": 299.2,
+                                  "close": 99.992, "nav": 100.0,
+                                  "note": "close=99.9920 nav=100.0000"}])
+            with patch("update_money_etf_premium._mootdx_bars", side_effect=bars), \
+                    patch("update_money_etf_premium.requests.get",
+                          return_value=_pingzhong_response(NAVS_880)), \
+                    patch("market_data_io.resolve_data_root", return_value=root), \
+                    patch("update_money_etf_premium.time.sleep"):
+                self.assertEqual(ump.main(["--days", "30", "--force"]), 0)
+            fixed = {r["date"]: r["value"]
+                     for r in ump.show_series(root, ump.PREM_511990_SERIES)}
+        self.assertEqual(gates, [False, False])
+        self.assertEqual(fixed["2025-12-30"], -0.8)   # 坏值被重算值替换
+        self.assertEqual(len(fixed), 2)               # 覆盖不增行
+
+    def test_main_default_run_keeps_gate_and_never_overwrites(self) -> None:
+        # r3 补锁（2026-11-30 评审 B 席 G22：main 两腿 repair 写死 True——日常档
+        # 恒跳闸+恒覆盖写，原全量绿；逐腿默认值用例不经 main 层）：不加 --force
+        # 时两腿闸门开、预埋坏行（+299.2bp）原样保留——覆盖写只能由 --force 触发。
+        gates: list = []
+
+        def bars(code, offset, **kwargs):
+            gates.append(kwargs.get("intraday_gate"))
+            return CLOSES_880 if code == "511880" else CLOSES_990
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ump.upsert_premiums(root, ump.PREM_511990_SERIES, ump.NAME_511990,
+                                "mootdx+nav100anchor",
+                                [{"date": "2025-12-30", "prem_bp": 299.2,
+                                  "close": 99.992, "nav": 100.0,
+                                  "note": "close=99.9920 nav=100.0000"}])
+            with patch("update_money_etf_premium._mootdx_bars", side_effect=bars), \
+                    patch("update_money_etf_premium.requests.get",
+                          return_value=_pingzhong_response(NAVS_880)), \
+                    patch("market_data_io.resolve_data_root", return_value=root), \
+                    patch("update_money_etf_premium.time.sleep"):
+                self.assertEqual(ump.main(["--days", "30"]), 0)
+            kept = {r["date"]: r["value"]
+                    for r in ump.show_series(root, ump.PREM_511990_SERIES)}
+        self.assertEqual(gates, [True, True])
+        self.assertEqual(kept["2025-12-30"], 299.2)   # 坏行不被日常档静默改写
+        self.assertEqual(len(kept), 2)                # 幂等：不增行
+
+    def test_main_days_bound_accepts_500_rejects_801(self) -> None:
+        # r3 补锁（2026-11-30 评审 B 席 G26：--days 上界 800→80，help 文案列出的
+        # 首拉命令 --days 500 被拒，原全量绿）：上界按 mootdx 单次上限 800 锁
+        # 行为——500 放行且全链跑通；801/0 以 rc=2 拒绝（A-M7 原只覆盖下界一侧）。
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("update_money_etf_premium._mootdx_bars",
+                      side_effect=lambda code, offset, **kw:
+                      CLOSES_880 if code == "511880" else CLOSES_990), \
+                patch("update_money_etf_premium.requests.get",
+                      return_value=_pingzhong_response(NAVS_880)), \
+                patch("market_data_io.resolve_data_root", return_value=Path(tmp)):
+            self.assertEqual(ump.main(["--days", "500"]), 0)
+        for bad in ("801", "0"):
+            with contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as cm:
+                ump.main(["--days", bad])
+            self.assertEqual(cm.exception.code, 2, bad)
 
     def test_main_nonzero_when_primary_fails_second_leg_warns_only(self) -> None:
         def bars(code, offset, **kwargs):  # I-6 起新增 intraday_gate kwarg
