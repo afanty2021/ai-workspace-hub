@@ -400,9 +400,9 @@
 | ⑥ 文档与记录面 | **done（2026-12-01 用户追认认可）** | DATA-SOURCES:17 与四处同源行（11-28 波已含，核对无缺口）；README:404 补 custom/.locks；08:35 cron c 项去计数词（D-M3，CronUpdate+双登记）；11-28 报告顶部 dated 增量四处（D-I4）；CHANGELOG 拆 L26 并行行+daf6c88 前向指针（D-I5/D-M2）+两笔测试数勘注（A-M12/D-M1）+修复波新条目；friction-log 五条（D-I6 四族+裸竖线，含 I-6/裸竖线三形态枚举）；queue 四行 D-M7 勘注+Q-20261201-01 状态 |
 | ⑦ 新规则候选 | **done（2026-12-01 用户确认 a/b/d）** | ⑦a=research-closeout 第六查·记录面状态句一律带 as-of（写侧防线，读侧兜底=第五查）；⑦b=AGENTS/CLAUDE+双模板四处同源「拆分提交后逐提交健康检查」段补拆笔判别法「CHANGELOG 提到的每个文件改动在这笔树上吗」；⑦d=daily-watch skill:32 ⑥「核三份 prompt」扩四份+周日 9:30 冻结周检；⑦c（手工档派生序列进 AGENTS 数据源表）未点名=维持现状不落地；本轮报告自身已按 as-of 口径书写（a 的示范） |
 | ⑧ 测试面 | **done（2026-12-01 用户追认认可；r3 复验完结）** | 七缺口 G22/G24/G26/T01s/T19/D13/D19s 全部红·定向；r3 214 发=161 定向红+2 全量红+29 零锁，零锁逐一比对原评审集**无回归**；14 发仍可修者本日补锁（G25/W08/F06/F07/L12/R07-R09-R11 元钉/C05-C06-C09/C26-C29，沙箱单点 11/11 红+R 族双守卫协同双改红实证），L07/L15/L19 改判效果等价不修，B-M6 低优先与等价发按评审分级不修 |
-| ⑨ 推送 | **提交 done（2026-12-01 18:2x 用户点名「提交」）；push 停等（待点名）** | 按拆笔判别法（⑦b 首案自用）落两笔：0be43ad fix(daily-watch)（②③④⑧+⑦+⑥ 文档面+本报告，23 文件；CHANGELOG 含 ②③④⑥⑦⑧ 条目且点名文件全在笔内）+2410c6c docs(wiki)（包⑤ 四卡+两索引+⑤ 条目+深南补落盘补记）；逐提交健康检查 --full --ruff 两笔全绿；`workspace/monitoring/liquidity-dashboard.md`（用户未提交改动）未卷入；push 含 ee68a35/7c343ed/bb6d919 待点名 |
+| ⑨ 推送 | **done（2026-12-01：18:2x 提交三笔+18:41 用户点名 push）** | 按拆笔判别法（⑦b 首案自用）落三笔：0be43ad fix(daily-watch)（②③④⑧+⑦+⑥ 文档面+本报告，23 文件；CHANGELOG 含 ②③④⑥⑦⑧ 条目且点名文件全在笔内）+2410c6c docs(wiki)（包⑤ 四卡+两索引+⑤ 条目+深南补落盘补记）+22076fc docs 收口回填；逐提交健康检查 --full --ruff 两笔全绿（第三笔缺省档绿）；18:41 push 8 笔至 origin/main（ea10513..22076fc，SSH 22 被代理侧关闭改走 ssh.github.com:443 一次性通道，friction-log 同日条）；`workspace/monitoring/liquidity-dashboard.md`（用户未提交改动）始终未卷入 |
 
-> 评审期间主检出只写过 untracked 的 `workspace/meta/active-context.md` 断点行；`workspace/monitoring/liquidity-dashboard.md` 的未提交改动是用户的，未碰。〔2026-12-01 18:38 追记：修复波+⑦+⑤ 已随 0be43ad/2410c6c 两笔提交，push 待点名。〕
+> 评审期间主检出只写过 untracked 的 `workspace/meta/active-context.md` 断点行；`workspace/monitoring/liquidity-dashboard.md` 的未提交改动是用户的，未碰。〔2026-12-01 18:41 追记：8 笔已推 origin/main（ea10513..22076fc），九包+push 全链闭环。〕
 
 ## 八、协调者证伪 / 勘正 / 保留（不并入各席计数）
 
