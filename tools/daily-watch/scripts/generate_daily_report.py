@@ -526,7 +526,7 @@ def render_earnings_sections(
     ]
     if not enabled:
         reported_rows.append("| 模块关闭 | N/A | N/A | N/A | 财报模块已关闭 |")
-        upcoming_rows.append("| 模块关闭 | N/A | N/A | N/A |")
+        upcoming_rows.append("| 模块关闭 | N/A | N/A | N/A | 财报模块已关闭 |")
         return "\n".join(reported_rows), "\n".join(upcoming_rows)
 
     if status is not None and status.get("state") != "ok":
@@ -577,7 +577,10 @@ def render_earnings_sections(
             "| 暂无 | N/A | N/A | N/A | 当前没有已披露财报条目 |"
         )
     if len(upcoming_rows) == 2:
-        upcoming_rows.append("| 暂无 | N/A | N/A | N/A |")
+        # 空态行必须与 5 列表头同宽：首版只写了 4 格，2026-11-05 起 19 份日报
+        # 「本周待披露」渲染补空（2026-12-01 max 评审 r3 R3-I2）——行形状由
+        # tests/test_daily_report_table_shape.py 逐格锁住
+        upcoming_rows.append("| 暂无 | N/A | N/A | N/A | 当前没有待披露财报条目 |")
     return "\n".join(reported_rows), "\n".join(upcoming_rows)
 
 
