@@ -15,7 +15,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 from frontmatter_parse import parse_frontmatter_file  # noqa: E402
-from check_queue_tables import check_file as _check_table_file  # noqa: E402
+from check_queue_tables import scan_file as _scan_queue_file  # noqa: E402
 
 for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
@@ -59,27 +59,32 @@ def pending_queue_rows(path: Path) -> list[dict[str, str]]:
 
 
 def check_queue_table_columns(root: Path) -> dict[str, Any]:
-    """queue 表格列数体检（Q-20261201-05 机械网）：行内未转义竖线数 ≠ 表头即异常。
+    """queue 列数体检（Q-20261201-05 机械网；r3 R3-C1 补记录行模式）。
 
-    GFM 对多余单元格直接丢弃——行被裸竖线切开、或被在行尾追加第二组
+    GFM 对多余单元格直接丢弃、少的补空——行被裸竖线切开、或被在行尾追加第二组
     「来源 | 日期 | 状态」尾巴时，done 状态格会从渲染里消失；而上面的
     pending_queue_rows 按竖线取末格，同一行会让 pending 静默掉出计数。
-    queue 是 gitignored 本地侧：文件不存在不算异常；读失败按容错口径记一条异常。
+    queue 的记录行之间有空行、按 GFM 多数不是表格：除 GFM 表格模式外，每条
+    ``Q-YYYYMMDD-NN`` 记录行都按 7 格校验并计入 ``records``（应等于 Q- 行总数，
+    否则体检本身在空真）。queue 是 gitignored 本地侧：文件不存在不算异常；
+    读失败按容错口径记一条异常。
     """
+    empty = {"tables": 0, "rows": 0, "records": 0}
     path = root / "workspace" / "review-queue.md"
     if not path.is_file():
-        return {"ok": True, "missing": True, "tables": 0, "rows": 0, "issues": []}
+        return {"ok": True, "missing": True, **empty, "issues": []}
     try:
-        tables, rows, found = _check_table_file(path)
+        result = _scan_queue_file(path)
     except (OSError, UnicodeDecodeError) as exc:
-        return {"ok": False, "missing": False, "tables": 0, "rows": 0,
+        return {"ok": False, "missing": False, **empty,
                 "issues": [f"{path} 读失败（{exc}）"]}
     return {
-        "ok": not found,
+        "ok": not result.issues,
         "missing": False,
-        "tables": tables,
-        "rows": rows,
-        "issues": [issue.describe() for issue in found],
+        "tables": result.tables,
+        "rows": result.rows,
+        "records": result.records,
+        "issues": [issue.describe() for issue in result.issues],
     }
 
 
@@ -508,8 +513,9 @@ def collect_status(root: Path) -> dict[str, Any]:
             "queue 表格错列——"
             + "；".join(shown)
             + (f"；等共 {more} 行…" if more > 0 else "")
-            + "。行内竖线一律 \\| 转义、状态更新并入既有状态格"
-            + "（python3 system/scripts/check_queue_tables.py 复核）"
+            + f"。记录行 {queue_tables['records']} 条中 "
+            f"{len(queue_tables['issues'])} 处错列/未闭合围栏；行内竖线一律 \\| 转义、"
+            "状态更新并入既有状态格（python3 system/scripts/check_queue_tables.py 复核）"
         )
 
     return {
@@ -557,7 +563,7 @@ def render_text(status: dict[str, Any]) -> str:
             f"执行股票池：{'READY' if status['watchlist_ready'] else 'MISSING'}",
             f"四模块序号账本：{'OK' if status['module_number_ledger']['ok'] else '异常'}（报告声明 {status['module_number_ledger']['reports_declared']} 序号 / profile {status['module_number_ledger']['profile_rows']} 行）",
             f"观察行触发器对账：{'OK' if status['profile_trigger_ledger']['ok'] else '异常'}（观察行 {status['profile_trigger_ledger']['rows']} / 对账 {status['profile_trigger_ledger']['reconciled']} / 异常 {len(status['profile_trigger_ledger']['issues'])}）",
-            f"queue 表格列数：{tables_state}（{tables['tables']} 表 / {tables['rows']} 行 / 错列 {len(tables['issues'])}）",
+            f"queue 表格列数：{tables_state}（{tables['tables']} 表 / {tables['rows']} 行 / 记录行 {tables['records']} / 错列 {len(tables['issues'])}）",
             "",
             "建议下一步：",
         ]
