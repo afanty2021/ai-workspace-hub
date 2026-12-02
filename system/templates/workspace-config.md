@@ -112,7 +112,7 @@
 - skill: `system/skills/screen.md`
 - inputs: `websearch` + `data_sources`（可选）
 - writes_to: `output/screen/`
-- presets: `价值股` / `AI产业链`
+- presets: `价值股` / `AI产业链` / `A股大盘行业中性双因子`（2026-12-02 新增，Q-20261202-07；实证口径=50/50 哑铃双腿并集，非综合分排序）
 
 ### 假设追踪（基座自带，无需安装）
 
