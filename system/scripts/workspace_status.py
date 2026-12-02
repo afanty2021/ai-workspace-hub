@@ -65,11 +65,13 @@ def check_queue_table_columns(root: Path) -> dict[str, Any]:
     「来源 | 日期 | 状态」尾巴时，done 状态格会从渲染里消失；而上面的
     pending_queue_rows 按竖线取末格，同一行会让 pending 静默掉出计数。
     queue 的记录行之间有空行、按 GFM 多数不是表格：除 GFM 表格模式外，每条
-    ``Q-YYYYMMDD-NN`` 记录行都按 7 格校验并计入 ``records``（应等于 Q- 行总数，
-    否则体检本身在空真）。queue 是 gitignored 本地侧：文件不存在不算异常；
+    ``Q-YYYYMMDD-NN`` 记录行都按 7 格校验并计入 ``records``；``q_rows`` 是独立构造的
+    宽口径（竖线起头、首格含 Q 号的行数），两者不等 = 记录行模式有覆盖缺口
+    （2026-12-02 max 评审 R4-M1）——体检行显示「记录行 N/M」让覆盖自证可见。
+    queue 是 gitignored 本地侧：文件不存在不算异常；
     读失败按容错口径记一条异常。
     """
-    empty = {"tables": 0, "rows": 0, "records": 0}
+    empty = {"tables": 0, "rows": 0, "records": 0, "q_rows": 0}
     path = root / "workspace" / "review-queue.md"
     if not path.is_file():
         return {"ok": True, "missing": True, **empty, "issues": []}
@@ -84,6 +86,7 @@ def check_queue_table_columns(root: Path) -> dict[str, Any]:
         "tables": result.tables,
         "rows": result.rows,
         "records": result.records,
+        "q_rows": result.q_rows,
         "issues": [issue.describe() for issue in result.issues],
     }
 
@@ -513,8 +516,8 @@ def collect_status(root: Path) -> dict[str, Any]:
             "queue 表格错列——"
             + "；".join(shown)
             + (f"；等共 {more} 行…" if more > 0 else "")
-            + f"。记录行 {queue_tables['records']} 条中 "
-            f"{len(queue_tables['issues'])} 处错列/未闭合围栏；行内竖线一律 \\| 转义、"
+            + f"。记录行 {queue_tables['records']}/{queue_tables['q_rows']} 条中 "
+            f"{len(queue_tables['issues'])} 处错列/覆盖不全/未闭合围栏；行内竖线一律 \\| 转义、"
             "状态更新并入既有状态格（python3 system/scripts/check_queue_tables.py 复核）"
         )
 
@@ -563,7 +566,7 @@ def render_text(status: dict[str, Any]) -> str:
             f"执行股票池：{'READY' if status['watchlist_ready'] else 'MISSING'}",
             f"四模块序号账本：{'OK' if status['module_number_ledger']['ok'] else '异常'}（报告声明 {status['module_number_ledger']['reports_declared']} 序号 / profile {status['module_number_ledger']['profile_rows']} 行）",
             f"观察行触发器对账：{'OK' if status['profile_trigger_ledger']['ok'] else '异常'}（观察行 {status['profile_trigger_ledger']['rows']} / 对账 {status['profile_trigger_ledger']['reconciled']} / 异常 {len(status['profile_trigger_ledger']['issues'])}）",
-            f"queue 表格列数：{tables_state}（{tables['tables']} 表 / {tables['rows']} 行 / 记录行 {tables['records']} / 错列 {len(tables['issues'])}）",
+            f"queue 表格列数：{tables_state}（{tables['tables']} 表 / {tables['rows']} 行 / 记录行 {tables['records']}/{tables['q_rows']} / 问题 {len(tables['issues'])}）",
             "",
             "建议下一步：",
         ]

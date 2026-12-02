@@ -8,11 +8,16 @@ pending 行会静默掉出计数。本文件锁：按格计数（转义不计、
 未闭合点名）、引用块内表格、**记录行模式**（queue 记录行间有空行、按 GFM 多数不是
 表格——r3 R3-C1：首版只看得到 38/269 行、27 行现行错列全在网外仍报 OK），CLI 退出码
 与目录递归，以及真实 queue（记录行数 == Q- 行总数，不再空真）/ 入口文档对齐。
+2026-12-02 max 评审补锁（R4-M1 / M3 / M5 / M6）：记录行前缀形态与三位流水号、覆盖自证
+（宽口径首格含 Q 号的行数 == 记录行数，不等即点名）、同线不重复计数、不可读目录点名
+rc=2、读失败路径的冲刷。
 """
 
 from __future__ import annotations
 
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -215,6 +220,71 @@ def test_record_mode_requires_real_queue_id_format() -> None:
     assert cqt.scan(OK_ROW, records=True).records == 0
 
 
+def test_record_row_prefix_forms_are_checked() -> None:
+    # 2026-12-02 max 评审 R4-M1：首版只认 `| Q-…` 字面——加粗 / 反引号 / 省略首竖线 /
+    # 列表 / 引用前缀 / 三位流水号全部逃网（records=0 零检）
+    ok_cells = " | a | b | c | d | 2026-12-01 | done |"
+    short_cells = " | a | b | c | d | done |"
+    forms = [
+        "| **Q-20261202-01**",
+        "| `Q-20261202-02`",
+        "Q-20261202-03",      # 省略首竖线
+        "- | Q-20261202-04",  # 列表前缀
+        "> | Q-20261202-05",  # 引用块
+        "| Q-20261202-006",   # 三位流水号
+    ]
+    for form in forms:
+        result = cqt.scan(form + ok_cells, records=True)
+        assert (result.records, result.issues) == (1, []), form
+        broken = cqt.scan(form + short_cells, records=True)
+        assert [type(i).__name__ for i in broken.issues] == ["RecordIssue"], form
+        assert broken.issues[0].actual == 6, form
+
+
+def test_record_id_followed_by_letter_is_not_a_record_row() -> None:
+    # 编号后接字母不是记录行（否定前瞻）；宽口径仍看见它 → 覆盖不全点名
+    result = cqt.scan("| Q-20261202-01a | x | y |", records=True)
+    assert (result.records, result.q_rows) == (0, 1)
+    assert isinstance(result.issues[0], cqt.CoverageIssue)
+    assert result.issues[0].missed == (1,)
+
+
+def test_coverage_issue_names_rows_record_mode_misses() -> None:
+    # 覆盖自证：编号前有标签前缀——首格含 Q 号但窄口径不认 → 点名行号，不等式进 issues
+    # （REC_OK 自带尾换行，再加一个 "\n" → 空行 L2、前缀行 L3）
+    text = REC_OK + "\n| 【待办】Q-20261202-02 | a | b | c | d | 2026-12-01 | done |"
+    result = cqt.scan(text, Path("queue.md"), records=True)
+    assert (result.records, result.q_rows) == (1, 2)
+    issue = result.issues[0]
+    assert isinstance(issue, cqt.CoverageIssue) and issue.missed == (3,)
+    assert ("queue.md: 记录行覆盖不全——首格含 Q 号的竖线行 2 行，记录行模式只认出 1 行；未识别：L3"
+            in issue.describe())
+
+
+def test_in_table_record_row_is_reported_once() -> None:
+    # 2026-12-02 max 评审 R4-M6：表头即 7 格时同一条坏行只记一条（首版 RowIssue +
+    # RecordIssue → 汇总「红：2 行错列（1 表 / 1 行…）」）
+    text = HEADER + "| Q-20261201-03 | a | b | c | d | 2026-12-01 | pending | x |\n"
+    result = cqt.scan(text, records=True)
+    assert [type(i).__name__ for i in result.issues] == ["RowIssue"]
+    assert cqt._summary(result.issues, 1, 1, 1, 1).startswith(f"{cqt.TAG} 红：1 行错列")
+    # 表头不是 7 格时两条说的是不同事实（≠ 表头 / ≠ 7），各记一条
+    six = "| 编号 | 领域 | 对象 | 内容 | 来源 | 日期 |\n|---|---|---|---|---|---|\n| Q-20261201-03 | a | b | c | d | 2026-12-01 |\n"
+    result = cqt.scan(six, records=True)
+    assert [type(i).__name__ for i in result.issues] == ["RecordIssue"]
+    # 表头 5 格、记录行 8 格：两条说的是不同事实（≠ 表头 / ≠ 7），汇总仍按 1 行计
+    five = "| 编号 | 领域 | 对象 | 内容 | 来源 |\n|---|---|---|---|---|\n"
+    result = cqt.scan(five + "| Q-20261201-03 | a | b | c | d | e | f | g |\n", records=True)
+    assert [type(i).__name__ for i in result.issues] == ["RowIssue", "RecordIssue"]
+    assert cqt._summary(result.issues, 1, 1, 1, 1).startswith(f"{cqt.TAG} 红：1 行错列")
+
+
+def test_record_prose_without_pipe_is_not_a_record_row() -> None:
+    # 正文里以 Q- 号起头的列表项（无表格）不算记录行，也不触发覆盖不全
+    result = cqt.scan("- Q-20261202-01 当日闭环（见上）", records=True)
+    assert (result.records, result.q_rows, result.issues) == (0, 0, [])
+
+
 def test_record_mode_off_by_default_for_plain_tables() -> None:
     assert cqt.scan(REC_DOUBLE_TAIL).records == 0
 
@@ -276,6 +346,15 @@ def test_cli_directory_arg_recurses(tmp_path: Path, capsys) -> None:
     assert "（2 文件）" in out
 
 
+def test_cli_directory_arg_only_takes_lowercase_md(tmp_path: Path, capsys) -> None:
+    # 目录递归只收小写 .md（docstring 已知限制）：.txt / .MD 里的坏表不检也不计数
+    (tmp_path / "a.md").write_text(HEADER + OK_ROW, encoding="utf-8")
+    (tmp_path / "notes.txt").write_text(HEADER + BROKEN_ROW, encoding="utf-8")
+    (tmp_path / "UPPER.MD").write_text(HEADER + BROKEN_ROW, encoding="utf-8")
+    assert cqt.main([str(tmp_path)]) == 0
+    assert "（1 文件）" in capsys.readouterr().out
+
+
 def test_cli_flushes_found_issues_before_missing_file(tmp_path: Path, capsys) -> None:
     # r3 R3-M4：多文件部分失败时先发现的错列不能丢
     bad = tmp_path / "bad.md"
@@ -284,6 +363,66 @@ def test_cli_flushes_found_issues_before_missing_file(tmp_path: Path, capsys) ->
     captured = capsys.readouterr()
     assert "bad.md:3" in captured.out
     assert "读不到" in captured.err
+
+
+def test_cli_flushes_found_issues_before_undecodable_file(tmp_path: Path, capsys) -> None:
+    # 2026-12-02 max 评审 R4-M5：读失败路径的冲刷首版零锁（只锁了缺文件路径）
+    bad = tmp_path / "bad.md"
+    bad.write_text(HEADER + BROKEN_ROW, encoding="utf-8")
+    junk = tmp_path / "junk.md"
+    junk.write_bytes(b"\xff\xfe\x00bad")
+    assert cqt.main([str(bad), str(junk)]) == 2
+    captured = capsys.readouterr()
+    assert "bad.md:3" in captured.out
+    assert "读失败" in captured.err and "junk.md" in captured.err
+
+
+def test_cli_coverage_gap_exits_one_with_coverage_summary(tmp_path: Path, capsys) -> None:
+    doc = tmp_path / "queue-like.md"
+    doc.write_text(REC_OK + "\n| 【待办】Q-20261202-02 | a | b | c | d | 2026-12-01 | done |", encoding="utf-8")
+    assert cqt.main(["--records", str(doc)]) == 1
+    out = capsys.readouterr().out
+    assert "记录行覆盖不全" in out
+    assert "红：1 处（错列 0 / 记录行覆盖不全 1）" in out
+
+
+def test_cli_unreadable_directory_is_named_and_exits_two(tmp_path: Path, capsys, monkeypatch) -> None:
+    # 2026-12-02 max 评审 R4-M3：pathlib.rglob 吞 PermissionError → 首版「OK：0 文件」rc=0。
+    # 这里用 os.walk 的 onerror 回调确定性复现（root / Windows 上 chmod 000 不生效，见下一例）
+    good = tmp_path / "a.md"
+    good.write_text(HEADER + OK_ROW, encoding="utf-8")
+    (tmp_path / "locked").mkdir()
+    real_walk = os.walk
+
+    def fake_walk(top, onerror=None, **kwargs):
+        if Path(top) == tmp_path / "locked" or Path(top) == tmp_path:
+            onerror(PermissionError(13, "Permission denied", str(tmp_path / "locked" / "inner")))
+            return iter([])
+        return real_walk(top, onerror=onerror, **kwargs)
+
+    monkeypatch.setattr(cqt.os, "walk", fake_walk)
+    assert cqt.main([str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert "读不到目录" in captured.err and "locked" in captured.err
+    assert "OK" not in captured.out  # 不可读目录在场时不得报 OK
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="chmod 000 在 Windows / root 下不生效")
+def test_cli_real_unreadable_directory_exits_two(tmp_path: Path, capsys) -> None:
+    locked = tmp_path / "locked"
+    (locked / "inner").mkdir(parents=True)
+    (locked / "inner" / "x.md").write_text(HEADER + OK_ROW, encoding="utf-8")
+    os.chmod(locked, 0)
+    try:
+        # 父目录可读、子目录不可读：首版静默跳过并报 OK（rglob 吞 PermissionError）
+        assert cqt.main([str(tmp_path)]) == 2
+        assert "读不到目录" in capsys.readouterr().err
+        # 显式点名的目录自身不可读：首版「OK：0 表 / 0 行（0 文件）全部对齐」rc=0
+        assert cqt.main([str(locked)]) == 2
+        assert "读不到目录" in capsys.readouterr().err
+    finally:
+        os.chmod(locked, stat.S_IRWXU)
 
 
 def test_cli_unclosed_fence_exits_one(tmp_path: Path, capsys) -> None:
@@ -316,7 +455,7 @@ def _queue(tmp_path: Path, text: str) -> Path:
 
 def test_status_missing_queue_is_not_an_error(tmp_path: Path) -> None:
     assert check_queue_table_columns(tmp_path) == {
-        "ok": True, "missing": True, "tables": 0, "rows": 0, "records": 0, "issues": [],
+        "ok": True, "missing": True, "tables": 0, "rows": 0, "records": 0, "q_rows": 0, "issues": [],
     }
 
 
@@ -354,28 +493,56 @@ def test_collect_status_recommendation_truncates_and_counts(tmp_path: Path) -> N
     assert "review-queue.md:5" in rec[0] and "review-queue.md:8" in rec[0]
     assert "review-queue.md:9" not in rec[0]
     assert "等共 2 行" in rec[0]
-    assert "记录行 6 条中 6 处" in rec[0]
+    assert "记录行 6/6 条中 6 处" in rec[0]
     assert status["queue_table_columns"]["records"] == 6
+    assert status["queue_table_columns"]["q_rows"] == 6
 
 
 def test_render_text_shows_record_counts_and_state(tmp_path: Path) -> None:
     status = collect_status(_queue(tmp_path, HEADER + REC_OK))
     line = [ln for ln in render_text(status).splitlines() if ln.startswith("queue 表格列数：")][0]
-    assert line == "queue 表格列数：OK（1 表 / 1 行 / 记录行 1 / 错列 0）"
+    assert line == "queue 表格列数：OK（1 表 / 1 行 / 记录行 1/1 / 问题 0）"
     status = collect_status(_queue(tmp_path, "\n" + REC_DOUBLE_TAIL))
     line = [ln for ln in render_text(status).splitlines() if ln.startswith("queue 表格列数：")][0]
-    assert line == "queue 表格列数：异常（0 表 / 0 行 / 记录行 1 / 错列 1）"
+    assert line == "queue 表格列数：异常（0 表 / 0 行 / 记录行 1/1 / 问题 1）"
+
+
+def test_status_reports_record_coverage_gap(tmp_path: Path) -> None:
+    # 2026-12-02 max 评审 R4-M1：覆盖自证进体检行——宽口径看见、窄口径没看见的行
+    status = collect_status(_queue(tmp_path, REC_OK + "\n| 【待办】Q-20261202-02 | a | b | c | d | 2026-12-01 | done |"))
+    result = status["queue_table_columns"]
+    assert (result["ok"], result["records"], result["q_rows"]) == (False, 1, 2)
+    assert "记录行覆盖不全" in result["issues"][0]
+    line = [ln for ln in render_text(status).splitlines() if ln.startswith("queue 表格列数：")][0]
+    assert "异常（0 表 / 0 行 / 记录行 1/2 / 问题 1）" in line
 
 
 # ---- 真实文件契约（本地侧不存在即 skip）----
 
 
+def _first_cell_q_rows(text: str) -> int:
+    """测试侧独立口径（split 构造，不借被测正则——2026-12-02 max 评审 R4-M1：首版 total
+    正则与实现同构，前缀形态漂移时两侧同盲、断言恒真）：竖线起头的行，首格含 Q-YYYYMMDD-NN。"""
+    count = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        first_cell = stripped[1:].split("|", 1)[0]
+        if re.search(r"Q-\d{8}-\d{2,}(?![0-9])", first_cell):
+            count += 1
+    return count
+
+
 @pytest.mark.skipif(not REAL_QUEUE.is_file(), reason="queue 为 gitignored 本地侧，CI / 克隆上不存在")
 def test_real_queue_records_cover_every_row_and_align() -> None:
-    """记录行数必须等于 Q- 行总数（首版只断言 tables > 0，38/269 行空真——r3 R3-C1）。"""
+    """记录行数必须等于 Q- 行总数（首版只断言 tables > 0，38/269 行空真——r3 R3-C1）。
+
+    总数用测试侧独立口径数，并与脚本自带的宽口径 ``q_rows`` 三方一致（覆盖自证）。"""
     result = cqt.scan_file(REAL_QUEUE)
-    total = len(re.findall(r"^\|\s*Q-\d{8}-\d{2}", REAL_QUEUE.read_text(encoding="utf-8-sig"), re.M))
-    assert result.records == total
+    total = _first_cell_q_rows(REAL_QUEUE.read_text(encoding="utf-8-sig"))
+    assert total > 0
+    assert result.records == total == result.q_rows
     assert result.issues == [], "\n".join(issue.describe() for issue in result.issues)
 
 
