@@ -117,6 +117,27 @@ class TableCellEscapeTests(unittest.TestCase):
     def test_table_row_wraps_every_cell(self) -> None:
         self.assertEqual(gdr.table_row(["x|y", 1, None]), "| x\\|y | 1 |  |")
 
+    def test_already_escaped_pipe_is_left_alone(self) -> None:
+        # A-M1（2026-12-02 晚场 max 评审）：上游已转义的 `\|` 不得二次转义——
+        # 旧 replace 产出「双反斜杠+竖线」= GFM 字面反斜杠 + 分隔符，一格劈两格。
+        self.assertEqual(gdr.table_cell("a\\|b"), "a\\|b")
+
+    def test_double_backslash_pipe_becomes_escaped_literal(self) -> None:
+        # 偶数个反斜杠后的竖线仍是分隔符：补成奇数个，渲染为「反斜杠 + 字面竖线」。
+        self.assertEqual(gdr.table_cell("C:\\\\|x"), "C:\\\\\\|x")
+
+    def test_table_cell_is_idempotent(self) -> None:
+        for raw in ("x|y", "a\\|b", "C:\\\\|x", "plain", ""):
+            once = gdr.table_cell(raw)
+            self.assertEqual(gdr.table_cell(once), once, raw)
+
+    def test_row_with_escaped_pipe_stays_rectangular(self) -> None:
+        # 两口径互证：测试侧独立数格 == 2，且运行期自检不点名（旧实现在此报 3 格 ≠ 2 格）。
+        row = gdr.table_row(["x\\|y", 1])
+        self.assertEqual(len(_cells(row)), 2)
+        text = "| a | b |\n|---|---|\n" + row + "\n" + gdr.table_row(["p\\\\|q", 2]) + "\n"
+        self.assertEqual(gdr.check_table_shapes(text), [])
+
 
 class AllTablesRectangularWithPipeFixturesTests(unittest.TestCase):
     """R4-I1：全部生成表在带竖线 / 换行夹具下逐行矩形——首版只有财报两表有锁。"""
@@ -211,6 +232,19 @@ class CheckTableShapesTests(unittest.TestCase):
     def test_second_table_only_is_named(self) -> None:
         text = ("| a | b |\n|---|---|\n| 1 | 2 |\n\n| a | b |\n|---|---|\n| 1 | 2 | 3 |\n")
         self.assertEqual(gdr.check_table_shapes(text), ["L7: 3 格 ≠ 表头 2 格（表头 L5）"])
+
+    def test_info_string_line_does_not_close_a_backtick_fence(self) -> None:
+        # A-M4（2026-12-02 晚场 max 评审，变异 M-A8 零锁）：围栏内带 info string 的
+        # ``` 行不是闭合围栏（CommonMark）。误当闭合 → 真正的闭合行反开新围栏 →
+        # 其后坏表整段被吞进围栏免检。锁：围栏后的坏表必须被点名。
+        text = ("```md\n| a |\n```python\nx\n```\n\n"
+                "| a | b |\n|---|---|\n| 1 | 2 | 3 |\n")
+        self.assertEqual(gdr.check_table_shapes(text), ["L9: 3 格 ≠ 表头 2 格（表头 L7）"])
+
+    def test_tilde_fence_with_info_string_same_rule(self) -> None:
+        text = ("~~~md\n| a |\n~~~python\nx\n~~~\n\n"
+                "| a | b |\n|---|---|\n| 1 |\n")
+        self.assertEqual(gdr.check_table_shapes(text), ["L9: 1 格 ≠ 表头 2 格（表头 L7）"])
 
 
 class BuildReportShapeGuardTests(unittest.TestCase):

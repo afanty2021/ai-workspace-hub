@@ -17,7 +17,9 @@ if str(_SCRIPT_DIR) not in sys.path:
 from workspace_status import (  # noqa: E402
     check_module_number_ledger,
     check_profile_trigger_ledger,
+    collect_status,
     find_workspace_root,
+    render_text,
 )
 
 
@@ -137,10 +139,83 @@ def test_duplicate_profile_rows_fail(tmp_path: Path) -> None:
 
 
 def test_real_repo_ledger_is_balanced() -> None:
-    """真实数据冒烟：当前仓库账本应对账平衡（漏记/撞号出现即红，防回归）。"""
+    """真实数据冒烟：当前仓库账本应对账平衡（漏记/撞号/段外行出现即红，防回归）。"""
     root = find_workspace_root(Path(__file__))
     result = check_module_number_ledger(root)
     assert result["ok"] is True, f"真实账本异常：{result}"
+    # C-I2（2026-12-02 晚场）：第 80/83 次两行曾落到校准日志之后——真实 profile 的
+    # 观察行必须全部在「本轮观察」段内。
+    assert result["outside_rows"] == [], result["outside_rows"]
+
+
+def _append_outside_row(root: Path, row: str) -> int:
+    """把一行观察行追加到「校准日志」之后（=文件末尾、本轮观察段外），返回其行号。"""
+    profile = root / "workspace" / "research-profile.md"
+    text = (
+        profile.read_text(encoding="utf-8")
+        + "\n## 校准日志\n\n| 日期 | 研究 |\n|---|---|\n| 2026-11-07 | R1 |\n\n"
+        + row
+        + "\n"
+    )
+    profile.write_text(text, encoding="utf-8")
+    return [no for no, line in enumerate(text.split("\n"), 1) if line == row][0]
+
+
+def test_outside_observation_row_flagged_even_when_reports_are_silent(tmp_path: Path) -> None:
+    # C-I2 真实形态（2026-12-02 晚场）：第 83 次行被追加到文件末尾；报告头注不匹配
+    # 序号正则 → 漏记查看不见、行又在段外 → 撞行查也看不见——只有「段外行」点名。
+    root = _make_ws(tmp_path, {}, "- 2026-11-26（R1）：四模块第 82 次——y\n")
+    line_no = _append_outside_row(
+        root,
+        "- 2026-12-02（R20261202-01 康方生物 9926.HK）：四模块第 83 次——z。触发器 T1-T7（全表见报告）。",
+    )
+    result = check_module_number_ledger(root)
+    assert result["ok"] is False
+    assert result["missing_in_profile"] == [] and result["duplicate_in_profile"] == []
+    assert result["outside_rows"] == [{"line": line_no, "numbers": [83]}]
+
+
+def test_outside_row_with_report_declaration_names_both_symptoms(tmp_path: Path) -> None:
+    # 报告声明了 47、行在段外：漏记查（段内缺 47）与段外查同时点名，行号可见。
+    root = _make_ws(
+        tmp_path,
+        {"a.md": "# A\n四模块第 47 次应用。\n"},
+        "- 2026-11-14（R0）：四模块第 46 次——y\n",
+    )
+    line_no = _append_outside_row(
+        root,
+        "- 2026-11-15（R20261115-09 X 600000，补录 2026-11-16）：四模块第 47/48 次——z",
+    )
+    result = check_module_number_ledger(root)
+    assert result["ok"] is False
+    assert result["missing_in_profile"] == [47]
+    assert result["outside_rows"] == [{"line": line_no, "numbers": [47, 48]}]
+    status = collect_status(root)
+    advice = [r for r in status["recommendations"] if "段外" in r]
+    assert len(advice) == 1 and f"第 47/48 次（L{line_no}）" in advice[0]
+    assert "段外观察行 1" in render_text(status)
+
+
+def test_non_observation_lines_outside_section_are_not_flagged(tmp_path: Path) -> None:
+    # 段外的非观察行（「- 暂无。」候选行、校准日志表格行、纯日期句）不误报。
+    root = _make_ws(tmp_path, {}, "- 2026-11-14（R1）：四模块第 46 次——y\n")
+    _append_outside_row(root, "- 暂无。")
+    _append_outside_row(root, "| 2026-11-07 | R20261107-06 至 12 |")
+    _append_outside_row(root, "2026-11-13（模板变更·非研究触发）：用户要求强化四要素。")
+    assert check_module_number_ledger(root)["outside_rows"] == []
+    assert check_module_number_ledger(root)["ok"] is True
+
+
+def test_rows_inside_section_with_compound_numbers_not_flagged(tmp_path: Path) -> None:
+    # 段内合写行（斜杠/波浪）正常入账，不被当段外行。
+    root = _make_ws(
+        tmp_path,
+        {"a.md": "# A\n四模块第 20/21 次应用。\n", "b.md": "# B\n四模块第 33~36 次应用。\n"},
+        "- 2026-11-11（双票）：四模块第 20/21 次应用\n- 2026-11-12（四票）：四模块第 33~36 次应用\n",
+    )
+    result = check_module_number_ledger(root)
+    assert result["ok"] is True and result["outside_rows"] == []
+    assert result["profile_rows"] == 6
 
 def test_trigger_ok_reference_style_covers_report(tmp_path: Path) -> None:
     # 引用式 T1-T3 覆盖报告触发器表；节外 T80 噪音不进集合。

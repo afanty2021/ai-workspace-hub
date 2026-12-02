@@ -84,11 +84,21 @@ def test_main_empty_default_range_warns_and_exits_nonzero(tmp_path, monkeypatch,
 def test_default_tests_locked_by_literals_and_exist():
     # B-I6：缺省档自身零锁（M187-M189/M27 同点）——删 registration 或 freshness
     # 条目、路径打错字，原全量绿。清单=字面量元组且逐个真实存在。
+    # A-I1（2026-12-02 晚场 max 评审）：repository_contract 并入缺省档——bdcb90c
+    # 模板单侧更新致契约红笔，缺省档与 --ruff 档均 9/9 假绿，只有 --full 抓得住。
     assert cch.DEFAULT_TESTS == ["tests/test_changelog_freshness.py",
                                  "tests/test_knowledge_index_consistency.py",
-                                 "tests/test_registration_contract.py"]
+                                 "tests/test_registration_contract.py",
+                                 "tests/test_repository_contract.py"]
     for t in cch.DEFAULT_TESTS:
         assert (REPO_ROOT / t).exists(), f"缺省档路径不存在: {t}"
+
+
+def test_repository_contract_is_in_default_tests():
+    # A-I1 独立锁：字面清单被整体改写时，上面那条断言会一起被改掉；这里按「契约类
+    # 测试必须在缺省档」单独钉住 test_repository_contract.py（删掉它本条红）。
+    assert "tests/test_repository_contract.py" in cch.DEFAULT_TESTS
+    assert "tests/test_registration_contract.py" in cch.DEFAULT_TESTS
 
 
 def test_missing_test_path_fails_fast(tmp_path, monkeypatch, capsys):

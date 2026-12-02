@@ -310,5 +310,123 @@ class SelectorOnceGuardTests(unittest.TestCase):
         self.assertEqual(meta(path)["ticker"], ["601899.SH", "600660.SH"])
 
 
+class SelectorPairingGuardTests(unittest.TestCase):
+    """选择器×值参数配对契约（2026-12-02 晚场 max 评审 A-M3/A-M4 修根）。
+
+    _StoreOnce 之后仍剩四条静默路径：①`--list ""` 空串以 truthy 假值绕过混用
+    检查，与 --map 并传后拼出非法空键 `:`（只靠 YAML 复验兜底）；②跨模式冗余
+    参数（--list+--entry / --map+--item）被静默丢弃；③`--list` 缺 `--item` 与
+    ④`--map` 缺 `--entry` 在 API 层是静默空转（written=False、exit 0）——③的 CLI
+    检查此前零锁（席 A 变异 M-C4 存活）。修根：CLI 与 Python API 在动文件之前
+    执行同一份契约，一律 exit 2 / SystemExit 且文件零字节变动。
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _fixture(self) -> Path:
+        return write(
+            self.root,
+            "pair.md",
+            "id: E1\nbased_on:\n- x.md\nticker:\n- 601899.SH\nentity_salience:\n  601899.SH: core\n",
+        )
+
+    def _assert_cli_rejected(self, argv: list[str]) -> None:
+        path = self._fixture()
+        before = path.read_text(encoding="utf-8")
+        with self.assertRaises(SystemExit) as cm:
+            with mock.patch.object(sys, "argv", ["append_frontmatter.py"] + argv):
+                APPEND.main()
+        self.assertEqual(cm.exception.code, 2, argv)
+        self.assertEqual(path.read_text(encoding="utf-8"), before, argv)
+
+    def test_empty_list_selector_with_map_is_rejected(self) -> None:
+        # 形态①：空串 --list 不得以假值绕过混用检查（旧代码靠 YAML 复验 rc=1 兜底）
+        self._assert_cli_rejected(
+            [str(self._fixture()), "--list", "", "--item", "BOOM",
+             "--map", "entity_salience", "--entry", "600660.SH=core"]
+        )
+
+    def test_empty_selector_alone_is_rejected(self) -> None:
+        self._assert_cli_rejected([str(self._fixture()), "--list", "", "--item", "BOOM"])
+        self._assert_cli_rejected([str(self._fixture()), "--map", " ", "--entry", "a=b"])
+
+    def test_list_without_item_is_rejected(self) -> None:
+        # 形态③ / 变异 M-C4：删掉 main 的「--list 需要 --item」后，旧 API 静默空转
+        # 返回 exit 0——本锁要求 exit 2。
+        self._assert_cli_rejected([str(self._fixture()), "--list", "ticker"])
+
+    def test_map_without_entry_is_rejected(self) -> None:
+        self._assert_cli_rejected([str(self._fixture()), "--map", "entity_salience"])
+
+    def test_cross_mode_redundant_flags_are_rejected(self) -> None:
+        # 形态②：--list 模式带 --entry、--map 模式带 --item，此前被静默丢弃
+        self._assert_cli_rejected(
+            [str(self._fixture()), "--list", "ticker", "--item", "600660.SH",
+             "--entry", "600660.SH=core"]
+        )
+        self._assert_cli_rejected(
+            [str(self._fixture()), "--map", "entity_salience",
+             "--entry", "600660.SH=core", "--item", "600660.SH"]
+        )
+
+    def test_api_enforces_same_contract_before_touching_file(self) -> None:
+        path = self._fixture()
+        before = path.read_text(encoding="utf-8")
+        bad_calls = [
+            dict(list_field="ticker", items=["600660.SH"],
+                 map_field="entity_salience", entries=[("600660.SH", "core")]),
+            dict(list_field="", items=["BOOM"], map_field="entity_salience",
+                 entries=[("600660.SH", "core")]),
+            # 字面形态单独命中（变异验证抓出的零锁）：list_field 空串且不并传 map_field——
+            # 上面那条先被互斥检查拦下，这条才直接考验空串判定本身。
+            dict(list_field="", items=["BOOM"]),
+            dict(list_field="ticker"),                      # 缺 items
+            dict(map_field="entity_salience"),              # 缺 entries
+            dict(list_field="  ", items=["BOOM"]),
+            dict(map_field="", entries=[("a", "b")]),
+        ]
+        for kwargs in bad_calls:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(SystemExit) as ctx:
+                    APPEND.append_to_file(path, **kwargs)
+                # 锁的是前置校验门而非 YAML 复验兜底：变异验证抓出零锁——空串判定退回
+                # truthy 时，非法空键 `:` 会一路写进 frontmatter、由 YAML 复验拦下，同样
+                # 抛 SystemExit 且不落盘；只断言异常类型区分不了两道门。
+                self.assertIn("ERROR:", str(ctx.exception.code))
+                self.assertNotIn("合法 YAML", str(ctx.exception.code), f"被 YAML 兜底拦下而非前置校验：{kwargs}")
+                self.assertEqual(path.read_text(encoding="utf-8"), before)
+                self.assertFalse(path.with_suffix(".md.tmp-append").exists())
+
+    def test_api_empty_selector_with_other_field_reports_mutual_exclusion_first(self) -> None:
+        path = self._fixture()
+        before = path.read_text(encoding="utf-8")
+        # A-M3 字面形态：空串选择器与另一字段并传，必须先报「互斥」而非「空串」——
+        # 原 truthy 写法下 `--list ""` 假值绕过混用检查、与 --map 并传后拼出非法空键。
+        with self.assertRaises(SystemExit) as ctx:
+            APPEND.append_to_file(path, list_field="", items=["BOOM"],
+                                  map_field="entity_salience", entries=[("600660.SH", "core")])
+        self.assertIn("不能同时指定", str(ctx.exception.code))
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_api_single_field_calls_still_work(self) -> None:
+        path = self._fixture()
+        self.assertTrue(
+            APPEND.append_to_file(path, list_field="ticker", items=["600660.SH"])["written"]
+        )
+        self.assertTrue(
+            APPEND.append_to_file(
+                path, map_field="entity_salience", entries=[("600660.SH", "core")]
+            )["written"]
+        )
+        m = meta(path)
+        self.assertEqual(m["ticker"], ["601899.SH", "600660.SH"])
+        self.assertEqual(m["entity_salience"], {"601899.SH": "core", "600660.SH": "core"})
+
+
 if __name__ == "__main__":
     unittest.main()

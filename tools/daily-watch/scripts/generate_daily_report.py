@@ -136,13 +136,30 @@ def format_num(value: Any, digits: int = 2, prefix: str = "") -> str:
     return f"{prefix}{value}"
 
 
+_BACKSLASHES_THEN_PIPE = re.compile(r"(\\*)\|")
+
+
 def table_cell(value: Any) -> str:
     """表格单元格转义（2026-12-02 max 评审 R4-I1 修根）：竖线是 GFM 表格的分隔符——
     数据驱动格（股票名 / 假设标题 / 来源名）带竖线会把一行切成多格，GFM 静默丢弃
     尾部单元格；格内换行同样劈行。反引号不保护竖线，一律 ``\\|``；各类换行
-    （含 U+2028）折成空格。"""
+    （含 U+2028）折成空格。
+
+    只转义「未转义竖线」——前面是偶数个反斜杠（含 0 个）的竖线；前面已是奇数个
+    反斜杠的竖线保持原样（幂等）。原 ``replace("|", "\\\\|")`` 会把已转义的 ``\\|``
+    二次转义成「双反斜杠+竖线」= GFM 里的字面反斜杠 + 分隔符，反而把一格劈成
+    两格（2026-12-02 晚场 max 评审 A-M1）。"""
     text = "" if value is None else str(value)
-    return " ".join(text.splitlines()).replace("|", "\\|")
+    folded = " ".join(text.splitlines())
+    return _BACKSLASHES_THEN_PIPE.sub(_escape_unescaped_pipe, folded)
+
+
+def _escape_unescaped_pipe(match: re.Match[str]) -> str:
+    # 偶数个反斜杠（含 0 个）= 竖线未转义，补一个反斜杠；奇数个 = 已转义，原样。
+    backslashes = match.group(1)
+    if len(backslashes) % 2 == 0:
+        return f"{backslashes}\\|"
+    return f"{backslashes}|"
 
 
 def table_row(cells: Iterable[Any]) -> str:

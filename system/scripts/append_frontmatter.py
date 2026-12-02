@@ -30,6 +30,12 @@ parse 不报错、项数变少。本工具三点保证：
 「第 2 次禁止再打补丁」触发）：_StoreOnce action 在 parse 阶段对「同一选择
 器重复」「--list 与 --map 混用」响亮报错（exit 2），不落盘。
 
+参数配对契约（2026-12-02 晚场 max 评审 A-M3 修根）：--list 只配 --item、--map
+只配 --entry。跨模式冗余参数（--list+--entry / --map+--item）、选择器空串
+（--list ""）、选择器缺值参数（--list 无 --item / --map 无 --entry）一律 parse
+阶段 exit 2 不落盘；Python API append_to_file() 在动文件之前执行同一份契约
+（list_field 与 map_field 互斥 / 空选择器 / 缺值参数），不依赖 CLI 层检查。
+
 幂等：待加项已存在则跳过并提示，不产生重复项。
 """
 
@@ -131,6 +137,23 @@ def append_to_file(
     entries: list[tuple[str, str]] | None = None,
     dry_run: bool = False,
 ) -> dict:
+    # 参数契约在动文件之前裁决，CLI 与 Python API 共用同一份（2026-12-02 晚场 max
+    # 评审 A-M3 修根）：①一次只配一个字段——list_field 与 map_field 互斥（API 层
+    # 此前无互斥，两者并传会先后各写一段）；②选择器空串等同非法——`--list ""`
+    # 此前靠 truthy 混用检查的假值绕过，与 --map 并传后拼出非法空键 `:`，只靠
+    # YAML 复验兜底；③值参数配对——list 无 items / map 无 entries 此前是静默
+    # 空转（返回 written=False、exit 0），与「错归写盘」同属静默失败家族。
+    if list_field is not None and map_field is not None:
+        raise SystemExit("ERROR: list_field 与 map_field 不能同时指定（一次只配一个字段）")
+    if list_field is not None and not list_field.strip():
+        raise SystemExit("ERROR: list_field 不能为空")
+    if map_field is not None and not map_field.strip():
+        raise SystemExit("ERROR: map_field 不能为空")
+    if list_field is not None and not items:
+        raise SystemExit("ERROR: --list 需要 --item")
+    if map_field is not None and not entries:
+        raise SystemExit("ERROR: --map 需要 --entry KEY=VALUE")
+
     # 保留 BOM 与换行风格（读侧 utf-8-sig + universal newlines 会剥掉二者，写出前还原）
     raw_bytes = path.read_bytes()
     has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
@@ -215,8 +238,6 @@ def append_to_file(
 
     # ── 嵌套映射追加（--entry 可重复）─────────────────────────
     if map_field is not None:
-        if not entries:
-            raise SystemExit("ERROR: --map 需要 --entry KEY=VALUE")
         for key, value in entries:
             current = payload.get(map_field)
             if current is not None and not isinstance(current, dict):
@@ -309,12 +330,26 @@ def main() -> int:
     parser.add_argument("--entry", action="append", default=[], help="KEY=VALUE（配合 --map，可重复）")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    if args.list_field and args.map_field:
+    # 选择器一律按 `is not None` 判定（2026-12-02 晚场 max 评审 A-M3）：原 truthy 写法
+    # 让 `--list ""` 以空串假值绕过混用检查；空串本身也是非法字段名，单独报错。
+    if args.list_field is not None and args.map_field is not None:
         parser.error("--list 与 --map 不能在同一次调用混用；分两次跑（一次只配一个字段）")
-    if not args.list_field and not args.map_field:
+    if args.list_field is not None and not args.list_field.strip():
+        parser.error("--list 字段名不能为空")
+    if args.map_field is not None and not args.map_field.strip():
+        parser.error("--map 字段名不能为空")
+    if args.list_field is None and args.map_field is None:
         parser.error("需要 --list 或 --map")
-    if args.list_field and not args.item:
+    if args.list_field is not None and not args.item:
         parser.error("--list 需要 --item")
+    if args.map_field is not None and not args.entry:
+        parser.error("--map 需要 --entry KEY=VALUE")
+    # 跨模式冗余参数报错而非静默忽略（同上 A-M3）：--list 模式下的 --entry、--map 模式
+    # 下的 --item 此前被丢弃，调用者以为写进去了。
+    if args.list_field is not None and args.entry:
+        parser.error("--entry 只配合 --map 使用；--list 模式请用 --item")
+    if args.map_field is not None and args.item:
+        parser.error("--item 只配合 --list 使用；--map 模式请用 --entry")
     entries = []
     for e in args.entry:
         if "=" not in e:

@@ -103,13 +103,44 @@ def _expand_module_numbers(raw: str) -> list[int]:
     return numbers
 
 
+_OBSERVATION_SECTION = "## 本轮观察"
+_ROW_HEADER_RE = re.compile(r"^- [0-9]{4}-[0-9]{2}-[0-9]{2}（([^）]*)）")
+
+
+def split_observation_section(text: str) -> tuple[str, list[tuple[int, str]]]:
+    """research-profile 切成（「本轮观察」段内文本, 段外的观察行 [(行号, 行)]）。
+
+    段边界=下一个二级标题；文件没有该标题时整文当段内（旧降级行为不变）。
+    段外观察行=形如「- YYYY-MM-DD（…）」却落在本段之外的行（2026-12-02 晚场
+    max 评审 C-I2：第 80/83 次两行被追加到文件末尾的校准日志之后）——两本账
+    都只认段内行，段外行完全不可见，且 closeout 的序号断言会读错最大序号。
+    """
+    if _OBSERVATION_SECTION not in text:
+        return text, []
+    section = text.split(_OBSERVATION_SECTION, 1)[1].split("\n## ", 1)[0]
+    start = text.find(_OBSERVATION_SECTION)
+    first = text.count("\n", 0, start) + 1
+    nxt = text.find("\n## ", start + len(_OBSERVATION_SECTION))
+    last = text.count("\n") + 1 if nxt < 0 else text.count("\n", 0, nxt) + 1
+    lines = text.split("\n")
+    outside = [
+        (no, line)
+        for no, line in enumerate(lines, 1)
+        if _ROW_HEADER_RE.match(line) and not first <= no <= last
+    ]
+    return section, outside
+
+
 def check_module_number_ledger(root: Path) -> dict[str, Any]:
     """四模块序号账本全局对账（Q-20261114-04 修根 B）：报告声明 vs profile 观察行。
 
     防线目标（friction-log 2026-11-14 两案，漏记/撞号家族第 3 案）：
     ① 漏记——报告正文声明了序号但 profile「本轮观察」缺该行；
     ② 撞号——同一序号被多份不同报告声明（无人值守批次子 agent 自记序号旁路）；
-    ③ profile 撞行——同一序号多行。
+    ③ profile 撞行——同一序号多行；
+    ④ 段外观察行（2026-12-02 晚场 max 评审 C-I2 修根）——观察行落在「本轮观察」
+    段之外（典型=追加到文件末尾的校准日志之后），上面三查连同触发器账本全都
+    看不见它；按行号+序号点名，迁回段内才算账平。
     单向检查：报告正文不写序号声明的票不报（序号声明非报告必填项）。
     """
     research_dir = root / "output" / "research"
@@ -125,14 +156,18 @@ def check_module_number_ledger(root: Path) -> dict[str, Any]:
                 report_nums.setdefault(n, set()).add(relative(path, root))
     profile_path = root / "workspace" / "research-profile.md"
     profile_nums: dict[int, int] = {}
+    outside_rows: list[dict[str, object]] = []
     if profile_path.is_file():
         text = profile_path.read_text(encoding="utf-8", errors="ignore")
-        section = text
-        if "## 本轮观察" in text:
-            section = text.split("## 本轮观察", 1)[1].split("\n## ", 1)[0]
+        section, outside = split_observation_section(text)
         for match in _MODULE_NUM_RE.finditer(section):
             for n in _expand_module_numbers(match.group(1)):
                 profile_nums[n] = profile_nums.get(n, 0) + 1
+        for line_no, line in outside:
+            numbers: set[int] = set()
+            for match in _MODULE_NUM_RE.finditer(line):
+                numbers.update(_expand_module_numbers(match.group(1)))
+            outside_rows.append({"line": line_no, "numbers": sorted(numbers)})
     missing = sorted(n for n in report_nums if n not in profile_nums)
     dup_reports = {
         str(n): sorted(paths)
@@ -146,7 +181,8 @@ def check_module_number_ledger(root: Path) -> dict[str, Any]:
         "missing_in_profile": missing,
         "duplicate_across_reports": dup_reports,
         "duplicate_in_profile": dup_profile,
-        "ok": not (missing or dup_reports or dup_profile),
+        "outside_rows": outside_rows,
+        "ok": not (missing or dup_reports or dup_profile or outside_rows),
     }
 
 
@@ -156,7 +192,7 @@ def check_module_number_ledger(root: Path) -> dict[str, Any]:
 # 拼音命名）则跳过对账，仅做行内 lint。
 _TRIGGER_TOK_RE = re.compile(r"\bT([0-9]{1,2})\b")
 _TRIGGER_RANGE_RE = re.compile(r"\bT([0-9]{1,2})\s*[-–~]\s*T?([0-9]{1,2})\b")
-_ROW_HEADER_RE = re.compile(r"^- [0-9]{4}-[0-9]{2}-[0-9]{2}（([^）]*)）")
+# _ROW_HEADER_RE（观察行头注）定义在上文 split_observation_section 旁，两账本共用。
 _ROW_RID_RE = re.compile(r"\bR([0-9]{8}-[0-9]{2,3})\b")
 _ROW_CODE_RE = re.compile(r"(?<![0-9])([0-9]{4,6})(?![0-9])")
 _MAX_TRIGGER_ID = 30  # 触发器编号史最大 T13；T80/T05/T22 类行文噪音滤除
@@ -265,9 +301,9 @@ def check_profile_trigger_ledger(root: Path) -> dict[str, Any]:
             ):
                 selfrid_report_ids.setdefault(f"R{m2.group(1)}", set()).update(ids)
     text = profile_path.read_text(encoding="utf-8", errors="ignore")
-    section = text
-    if "## 本轮观察" in text:
-        section = text.split("## 本轮观察", 1)[1].split("\n## ", 1)[0]
+    # 段切片与四模块序号账本共用同一个定义（段外行由那边的「段外观察行」点名，
+    # 这里不重复对账——同一病灶只报一处）。
+    section, _outside = split_observation_section(text)
     for row in section.splitlines():
         if not row.startswith("- 20"):
             continue
@@ -347,6 +383,12 @@ def is_overdue(value: Any) -> bool:
         return date.fromisoformat(str(value)[:10]) < date.today()
     except ValueError:
         return False
+
+
+def _describe_outside_row(row: dict[str, object]) -> str:
+    numbers = row["numbers"]
+    label = "/".join(map(str, numbers)) if numbers else "无序号"
+    return f"第 {label} 次（L{row['line']}）" if numbers else f"无序号观察行（L{row['line']}）"
 
 
 def collect_status(root: Path) -> dict[str, Any]:
@@ -495,6 +537,11 @@ def collect_status(root: Path) -> dict[str, Any]:
             )
         if ledger["duplicate_in_profile"]:
             parts.append("profile 重复行：" + "、".join(map(str, ledger["duplicate_in_profile"])))
+        if ledger["outside_rows"]:
+            parts.append(
+                "观察行落在「本轮观察」段外（两账本不可见，迁回该段按序归位）："
+                + "、".join(_describe_outside_row(row) for row in ledger["outside_rows"])
+            )
         recommendations.append("四模块序号账本异常——" + "；".join(parts) + "。")
 
     trigger_ledger = check_profile_trigger_ledger(root)
@@ -553,6 +600,9 @@ def render_text(status: dict[str, Any]) -> str:
     lines = ["AI Workspace Hub 状态", f"工作区：{status['workspace']}", ""]
     tables = status["queue_table_columns"]
     tables_state = "无 queue 文件" if tables["missing"] else ("OK" if tables["ok"] else "异常")
+    ledger = status["module_number_ledger"]
+    outside = ledger["outside_rows"]
+    outside_note = f"；段外观察行 {len(outside)}" if outside else ""
     lines.extend(
         [
             f"进行中研究：{len(status['active_research'])}",
@@ -564,7 +614,7 @@ def render_text(status: dict[str, Any]) -> str:
             f"到期知识卡：{len(status['knowledge_lifecycle']['overdue_reviews'])}",
             f"知识晋级候选：{len(status['knowledge_lifecycle']['promotion_candidates'])}",
             f"执行股票池：{'READY' if status['watchlist_ready'] else 'MISSING'}",
-            f"四模块序号账本：{'OK' if status['module_number_ledger']['ok'] else '异常'}（报告声明 {status['module_number_ledger']['reports_declared']} 序号 / profile {status['module_number_ledger']['profile_rows']} 行）",
+            f"四模块序号账本：{'OK' if ledger['ok'] else '异常'}（报告声明 {ledger['reports_declared']} 序号 / profile {ledger['profile_rows']} 行{outside_note}）",
             f"观察行触发器对账：{'OK' if status['profile_trigger_ledger']['ok'] else '异常'}（观察行 {status['profile_trigger_ledger']['rows']} / 对账 {status['profile_trigger_ledger']['reconciled']} / 异常 {len(status['profile_trigger_ledger']['issues'])}）",
             f"queue 表格列数：{tables_state}（{tables['tables']} 表 / {tables['rows']} 行 / 记录行 {tables['records']}/{tables['q_rows']} / 问题 {len(tables['issues'])}）",
             "",
