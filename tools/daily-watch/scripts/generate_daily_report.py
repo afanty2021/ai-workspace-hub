@@ -9,7 +9,7 @@ import sys
 from datetime import date, datetime
 from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -136,6 +136,21 @@ def format_num(value: Any, digits: int = 2, prefix: str = "") -> str:
     return f"{prefix}{value}"
 
 
+def table_cell(value: Any) -> str:
+    """表格单元格转义（2026-12-02 max 评审 R4-I1 修根）：竖线是 GFM 表格的分隔符——
+    数据驱动格（股票名 / 假设标题 / 来源名）带竖线会把一行切成多格，GFM 静默丢弃
+    尾部单元格；格内换行同样劈行。反引号不保护竖线，一律 ``\\|``；各类换行
+    （含 U+2028）折成空格。"""
+    text = "" if value is None else str(value)
+    return " ".join(text.splitlines()).replace("|", "\\|")
+
+
+def table_row(cells: Iterable[Any]) -> str:
+    """由单元格列表拼一行表格——全部数据驱动行走这里；表头 / 分隔行 / 字面
+    空态行是常量，不走这里（由 tests/test_daily_report_table_shape.py 锁宽）。"""
+    return "| " + " | ".join(table_cell(cell) for cell in cells) + " |"
+
+
 def status_from_change(value: Any) -> str:
     if value is None:
         return "N/A"
@@ -220,36 +235,24 @@ def render_market_overview(
     rows = [
         "| 指标 | 数值 | 涨跌幅 | 状态 |",
         "|------|------|--------|------|",
-        (
-            f"| VIX | {format_num(macro['VIX'].get('price'))} | "
-            f"{format_pct(macro['VIX'].get('change_pct'))} | "
-            f"{translate_sentiment(macro['VIX'].get('status', 'N/A'))} |"
-        ),
-        (
-            f"| SPY | {format_num(macro['SPY'].get('price'))} | "
-            f"{format_pct(macro['SPY'].get('change_pct'))} | "
-            f"{status_from_change(macro['SPY'].get('change_pct'))} |"
-        ),
-        (
-            f"| QQQ | {format_num(macro['QQQ'].get('price'))} | "
-            f"{format_pct(macro['QQQ'].get('change_pct'))} | "
-            f"{status_from_change(macro['QQQ'].get('change_pct'))} |"
-        ),
-        (
-            f"| GLD | {format_num(macro['GLD'].get('price'))} | "
-            f"{format_pct(macro['GLD'].get('change_pct'))} | "
-            f"{status_from_change(macro['GLD'].get('change_pct'))} |"
-        ),
-        (
-            f"| WTI | {format_num(macro['CLUSD'].get('price'))} | "
-            f"{format_pct(macro['CLUSD'].get('change_pct'))} | "
-            f"{status_from_change(macro['CLUSD'].get('change_pct'))} |"
-        ),
-        (
-            f"| BTC | {format_num(macro['BTC'].get('price'), prefix='$')} | "
-            f"{format_pct(macro['BTC'].get('change_pct'))} | "
-            f"{status_from_change(macro['BTC'].get('change_pct'))} |"
-        ),
+        table_row(["VIX", format_num(macro['VIX'].get('price')),
+                   format_pct(macro['VIX'].get('change_pct')),
+                   translate_sentiment(macro['VIX'].get('status', 'N/A'))]),
+        table_row(["SPY", format_num(macro['SPY'].get('price')),
+                   format_pct(macro['SPY'].get('change_pct')),
+                   status_from_change(macro['SPY'].get('change_pct'))]),
+        table_row(["QQQ", format_num(macro['QQQ'].get('price')),
+                   format_pct(macro['QQQ'].get('change_pct')),
+                   status_from_change(macro['QQQ'].get('change_pct'))]),
+        table_row(["GLD", format_num(macro['GLD'].get('price')),
+                   format_pct(macro['GLD'].get('change_pct')),
+                   status_from_change(macro['GLD'].get('change_pct'))]),
+        table_row(["WTI", format_num(macro['CLUSD'].get('price')),
+                   format_pct(macro['CLUSD'].get('change_pct')),
+                   status_from_change(macro['CLUSD'].get('change_pct'))]),
+        table_row(["BTC", format_num(macro['BTC'].get('price'), prefix='$'),
+                   format_pct(macro['BTC'].get('change_pct')),
+                   status_from_change(macro['BTC'].get('change_pct'))]),
     ]
     return "\n".join(rows), summary
 
@@ -266,11 +269,11 @@ def render_key_movers(
         for mover in movers[:10]:
             change = format_pct(mover["changesPercentage"])
             cells = rolling.get(mover["ticker"]) or {}
-            rows.append(
-                f"| {mover['ticker']} | {mover['name']} | {change} | "
-                f"{cells.get('5d', '—')} | {cells.get('20d', '—')} | "
-                f"{mover['category']} | 用 WebSearch 补充新闻与原因分析 |"
-            )
+            rows.append(table_row([
+                mover['ticker'], mover['name'], change,
+                cells.get('5d', '—'), cells.get('20d', '—'),
+                mover['category'], "用 WebSearch 补充新闻与原因分析",
+            ]))
     else:
         rows.append("| 暂无 | 当前没有股票超过异动阈值 | N/A | — | — | N/A | 无需补充 |")
     return "\n".join(rows)
@@ -300,10 +303,10 @@ def render_other_movers(
         for mover in other_movers:
             change = format_pct(mover["changesPercentage"])
             cells = rolling.get(mover["ticker"]) or {}
-            rows.append(
-                f"| {mover['ticker']} | {mover['name']} | {change} | "
-                f"{cells.get('5d', '—')} | {cells.get('20d', '—')} |"
-            )
+            rows.append(table_row([
+                mover['ticker'], mover['name'], change,
+                cells.get('5d', '—'), cells.get('20d', '—'),
+            ]))
     else:
         rows.append("| 暂无 | 当前没有可展示的其他异动 | N/A | — | — |")
     return "\n".join(rows)
@@ -420,11 +423,11 @@ def render_cross_asset_table(
         if not q:
             continue
         cells = rolling.get(ticker) or {}
-        rows.append(
-            f"| {ticker} | {q.get('name', '')} | {format_num(q.get('price'))} | "
-            f"{format_pct(q.get('changesPercentage'))} | "
-            f"{cells.get('5d', '—')} | {cells.get('20d', '—')} |"
-        )
+        rows.append(table_row([
+            ticker, q.get('name', ''), format_num(q.get('price')),
+            format_pct(q.get('changesPercentage')),
+            cells.get('5d', '—'), cells.get('20d', '—'),
+        ]))
 
     # 派生行（Q-20261112-24）：COMEX-LME 铜价差（USD/吨）量化美国精炼铜关税
     # 交易退潮（8 月 +700 → 11-12 +32），金铜比=伦敦金/伦铜（CME 金属周报同口
@@ -447,14 +450,12 @@ def render_cross_asset_table(
         if comex < 20:
             comex = comex * 100
         spread = comex * 2204.62 / 100 - lme  # 1 公吨 = 2204.62 lb（勿改 2000：短吨是错口径）
-        rows.append(
-            f"| COMEX-LME | 铜价差（关税交易仪表） | {spread:+.0f} USD/t | "
-            f"{'倒挂' if spread < 0 else '升水'} | — | — |"
-        )
+        rows.append(table_row([
+            "COMEX-LME", "铜价差（关税交易仪表）", f"{spread:+.0f} USD/t",
+            '倒挂' if spread < 0 else '升水', "—", "—",
+        ]))
     if gold is not None and lme is not None:
-        rows.append(
-            f"| 金铜比 | 伦敦金/伦铜 | {gold / lme:.4f} | — | — | — |"
-        )
+        rows.append(table_row(["金铜比", "伦敦金/伦铜", f"{gold / lme:.4f}", "—", "—", "—"]))
     return "\n".join(rows)
 
 
@@ -540,46 +541,46 @@ def render_earnings_sections(
 
     for item in cn_rows:
         remark = f"预约 {item['appointDate']}" if item.get("appointDate") else ""
+        period = item.get('reportTypeName') or item.get('reportDate') or 'N/A'
         if item.get("actualDate"):
-            reported_rows.append(
-                f"| {item['ticker']} | {item['name']} | {item.get('reportTypeName') or item.get('reportDate') or 'N/A'} | "
-                f"{item['actualDate']} | {remark} |"
-            )
+            reported_rows.append(table_row([item['ticker'], item['name'], period,
+                                            item['actualDate'], remark]))
         else:
             days = item.get("daysUntil")
             flag = "（本周）" if isinstance(days, int) and 0 <= days <= 7 else ""
-            upcoming_rows.append(
-                f"| {item['ticker']} | {item['name']} | {item.get('reportTypeName') or item.get('reportDate') or 'N/A'} | "
-                f"{item.get('appointDate') or 'N/A'} | 距今 {days if isinstance(days, int) else 'N/A'} 天{flag} |"
-            )
+            upcoming_rows.append(table_row([
+                item['ticker'], item['name'], period, item.get('appointDate') or 'N/A',
+                f"距今 {days if isinstance(days, int) else 'N/A'} 天{flag}",
+            ]))
 
     for item in fmp_rows[:6]:
         actual_eps = item.get("eps")
         estimated_eps = item.get("epsEstimated")
+        est_text = estimated_eps if estimated_eps is not None else 'N/A'
         if actual_eps is not None:
             surprise = (
                 format_num(actual_eps - estimated_eps, digits=2)
                 if isinstance(estimated_eps, (int, float)) else "N/A"
             )
-            reported_rows.append(
-                f"| {item['ticker']} | {item['name']} | N/A | {item.get('date') or 'N/A'} | "
-                f"EPS 实际 {actual_eps} / 预期 {estimated_eps if estimated_eps is not None else 'N/A'}"
-                f"（surprise {surprise}），市场反应用 WebSearch 补充 |"
-            )
+            reported_rows.append(table_row([
+                item['ticker'], item['name'], "N/A", item.get('date') or 'N/A',
+                f"EPS 实际 {actual_eps} / 预期 {est_text}（surprise {surprise}），"
+                "市场反应用 WebSearch 补充",
+            ]))
         else:
-            upcoming_rows.append(
-                f"| {item['ticker']} | {item['name']} | N/A | {item.get('date') or 'N/A'} | "
-                f"预期 EPS {estimated_eps if estimated_eps is not None else 'N/A'} |"
-            )
+            upcoming_rows.append(table_row([
+                item['ticker'], item['name'], "N/A", item.get('date') or 'N/A',
+                f"预期 EPS {est_text}",
+            ]))
 
     if len(reported_rows) == 2:
         reported_rows.append(
             "| 暂无 | N/A | N/A | N/A | 当前没有已披露财报条目 |"
         )
     if len(upcoming_rows) == 2:
-        # 空态行必须与 5 列表头同宽：首版只写了 4 格，2026-11-05 起 19 份日报
-        # 「本周待披露」渲染补空（2026-12-01 max 评审 r3 R3-I2）——行形状由
-        # tests/test_daily_report_table_shape.py 逐格锁住
+        # 空态行必须与 5 列表头同宽：首版只写了 4 格，2026-11-05 起 15 份日报
+        # 「本周待披露」渲染补空（2026-12-01 max 评审 r3 R3-I2；12-02 评审 R4-M4
+        # 勘正份数 19→15）——行形状由 tests/test_daily_report_table_shape.py 逐格锁住
         upcoming_rows.append("| 暂无 | N/A | N/A | N/A | 当前没有待披露财报条目 |")
     return "\n".join(reported_rows), "\n".join(upcoming_rows)
 
@@ -920,11 +921,8 @@ def build_hypothesis_section(
     lines.append("|----|------|--------|------|----------|")
     for item in hypotheses:
         tickers = "、".join(sorted(item["tickers"])) if item["tickers"] else "N/A"
-        lines.append(
-            f"| {item['id']} | {item['title']} | "
-            f"{format_certainty(item['certainty'])} | "
-            f"{item.get('status') or 'N/A'} | {tickers} |"
-        )
+        lines.append(table_row([item['id'], item['title'], format_certainty(item['certainty']),
+                                item.get('status') or 'N/A', tickers]))
 
     lines.append("")
     lines.append("### 今日触发信号")
@@ -1247,7 +1245,8 @@ def render_data_coverage(market_data: dict[str, Any], macro_data: dict[str, Any]
     rows.extend(["", "| 代码 | 来源 | 来源交易日 / 时间（原始口径） |", "|---|---|---|"])
     for quote in market_data.get("quotes") or []:
         stamp = quote.get("tradeDate")
-        rows.append(f"| {quote['ticker']} | {quote.get('source') or '未提供'} | {stamp or '未提供，时效待确认'} |")
+        rows.append(table_row([quote['ticker'], quote.get('source') or '未提供',
+                               stamp or '未提供，时效待确认']))
     caliber_notes = [
         f"- 口径注记（{ticker}）：{note}"
         for ticker, note in SOURCE_CALIBER_NOTES.items()
@@ -1257,6 +1256,64 @@ def render_data_coverage(market_data: dict[str, Any], macro_data: dict[str, Any]
         rows.extend(["", *caliber_notes])
     rows.extend(["", "来源日期不等于报告日期；最近可用报价不承诺为实时行情。"])
     return "\n".join(rows)
+
+
+# 渲染期表格形状自检（2026-12-02 max 评审 R4-I1 修根）：生成面的真修根是写入方自检——
+# build_report 收尾对整份日报逐表数格，行宽 ≠ 表头即 stderr 点名（GFM 对多格静默丢尾、
+# 少格静默补空，错列行没人看得见）。只点名不 abort：日报 cron 不能因一格脏数据整份
+# 不出。识别口径同 system/scripts/check_queue_tables.py 的格模型（未转义竖线切格、
+# 围栏内不参与）；引用块 / 列表内的表不识别（日报模板不用这两种形态）。
+_TABLE_DELIMITER = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+_TABLE_UNESCAPED_PIPE = re.compile(r"(?<!\\)(?:\\\\)*\|")
+_TABLE_FENCE = re.compile(r"(`{3,}|~{3,})(.*)$")
+
+
+def _table_cells(line: str) -> int:
+    stripped = line.strip()
+    parts = _TABLE_UNESCAPED_PIPE.split(stripped)
+    if stripped.startswith("|"):
+        parts = parts[1:]
+    if parts and parts[-1] == "":
+        parts = parts[:-1]
+    return len(parts)
+
+
+def check_table_shapes(text: str) -> list[str]:
+    """整份文本逐表数格；返回问题清单（空 = 全部矩形）。
+
+    每条 =「L行号: N 格 ≠ 表头 M 格（表头 L行号）」，行号按传入文本的 1-based 行计。
+    """
+    issues: list[str] = []
+    lines = text.splitlines()
+    fence_char, fence_len = "", 0
+    in_fence = False
+    i = 0
+    while i < len(lines):
+        fence = _TABLE_FENCE.match(lines[i].lstrip())
+        if in_fence:
+            if (fence and fence.group(1)[0] == fence_char and len(fence.group(1)) >= fence_len
+                    and not fence.group(2).strip()):
+                in_fence = False
+            i += 1
+            continue
+        if fence and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
+            in_fence = True
+            fence_char, fence_len = fence.group(1)[0], len(fence.group(1))
+            i += 1
+            continue
+        if (lines[i].lstrip().startswith("|") and i + 1 < len(lines)
+                and _TABLE_DELIMITER.match(lines[i + 1])):
+            header = _table_cells(lines[i])
+            j = i + 2
+            while j < len(lines) and lines[j].lstrip().startswith("|"):
+                actual = _table_cells(lines[j])
+                if actual != header:
+                    issues.append(f"L{j + 1}: {actual} 格 ≠ 表头 {header} 格（表头 L{i + 1}）")
+                j += 1
+            i = j
+            continue
+        i += 1
+    return issues
 
 
 def build_report(
@@ -1317,6 +1374,10 @@ def build_report(
         SOURCES_SECTION=render_sources(modules) + "\n\n" + render_data_coverage(market_data, macro_data, modules),
     )
     rendered = template_text.format_map(context).rstrip() + "\n"
+    shape_issues = check_table_shapes(rendered)
+    if shape_issues:
+        log("[table-shape] 日报表格行宽 ≠ 表头（GFM 静默丢格 / 补空，下游按错列读数）："
+            + "；".join(shape_issues))
     report_path.write_text(rendered, encoding="utf-8")
     return report_path
 
@@ -1356,13 +1417,16 @@ def main() -> int:
         market_data,
         macro_data,
         hypotheses,
-        signals,
-    )
+            signals,
+        )
+    # 表格形状自检读数随 JSON 出参（非零 = 有错列行，stderr 已点名）；不改退出码
+    shape_issues = check_table_shapes(report_path.read_text(encoding="utf-8"))
     if hypothesis_enabled and auto_writeback:
         apply_hypothesis_updates(
             workspace_root, hypotheses, signals, report_path, date.today().isoformat()
         )
-    print(json.dumps({"report_path": str(report_path)}, ensure_ascii=False))
+    print(json.dumps({"report_path": str(report_path),
+                      "table_shape_issues": len(shape_issues)}, ensure_ascii=False))
     return 0
 
 
