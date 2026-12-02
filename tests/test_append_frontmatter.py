@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _test_paths import REPO_ROOT
 
@@ -141,10 +142,6 @@ class AppendMapTests(unittest.TestCase):
         self.assertEqual(meta(path)["entity_salience"], {"601899.SH": "core"})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RendererAndEncodingTests(unittest.TestCase):
     """评审 I-2/I-3 + --entry 可重复（2026-11-13 max 评审当日尾批）。"""
 
@@ -234,3 +231,84 @@ class InlineQuotedCommaTests(unittest.TestCase):
         )
         APPEND.append_to_file(path, list_field="related", items=["d"])
         self.assertEqual(meta(path)["related"], ["a, b", "c", "d"])
+
+
+class SelectorOnceGuardTests(unittest.TestCase):
+    """字段选择器旗标重复/混用=parse 阶段响亮失败（2026-12-02 第 2 案修根）。
+
+    第 1 案 2026-11-15（伊利落卡）、第 2 案 2026-12-02（迈威落卡）：重复
+    --list/--map 时 argparse 末值生效，全部 --item/--entry 静默错归最后一个
+    字段，「项数恰好 +N」校验拦不住（总数对、归属错）。修根=选择器重复或
+    混用一律 exit 2 不落盘；契约=一次调用只配一个 --list 或 --map。
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _run_cli(self, argv: list[str]):
+        with mock.patch.object(sys, "argv", ["append_frontmatter.py"] + argv):
+            return APPEND.main()
+
+    def test_repeated_list_flag_errors_and_writes_nothing(self) -> None:
+        path = write(
+            self.root,
+            "a.md",
+            "id: E1\nbased_on:\n- x.md\nticker:\n- 601899.SH\n",
+        )
+        before = path.read_text(encoding="utf-8")
+        with self.assertRaises(SystemExit) as cm:
+            self._run_cli(
+                [
+                    str(path),
+                    "--list", "based_on", "--item", "y.md",
+                    "--list", "ticker", "--item", "600660.SH",
+                ]
+            )
+        self.assertEqual(cm.exception.code, 2)
+        # parse 阶段拦截：文件一个字节不动（第 1/2 案的事故形态=错归写盘）
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_repeated_map_flag_errors_and_writes_nothing(self) -> None:
+        path = write(
+            self.root,
+            "b.md",
+            "id: E2\nentity_salience:\n  601899.SH: core\n",
+        )
+        before = path.read_text(encoding="utf-8")
+        with self.assertRaises(SystemExit) as cm:
+            self._run_cli(
+                [
+                    str(path),
+                    "--map", "entity_salience", "--entry", "600660.SH=core",
+                    "--map", "tagging", "--entry", "completed=x",
+                ]
+            )
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_list_and_map_mixed_in_one_call_errors(self) -> None:
+        path = write(self.root, "c.md", "id: E3\nticker:\n- 601899.SH\n")
+        before = path.read_text(encoding="utf-8")
+        with self.assertRaises(SystemExit) as cm:
+            self._run_cli(
+                [
+                    str(path),
+                    "--list", "ticker", "--item", "600660.SH",
+                    "--map", "entity_salience", "--entry", "600660.SH=core",
+                ]
+            )
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_single_field_cli_still_works(self) -> None:
+        path = write(self.root, "d.md", "id: E4\nticker:\n- 601899.SH\n")
+        self._run_cli([str(path), "--list", "ticker", "--item", "600660.SH"])
+        self.assertEqual(meta(path)["ticker"], ["601899.SH", "600660.SH"])
+
+
+if __name__ == "__main__":
+    unittest.main()

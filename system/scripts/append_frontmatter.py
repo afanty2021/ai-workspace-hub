@@ -23,10 +23,12 @@ parse 不报错、项数变少。本工具三点保证：
     # 预览不落盘
     ... --dry-run
 
-已知坑（friction-log 2026-11-15 第 1 案）：--list/--map 是单值参数，同一次
-调用传多个 --list（或 --list 与 --map 混用）时 argparse 末值生效，所有
---item/--entry 全部归属最后一个字段——项数校验拦不住（总数对、归属错）。
-多字段必须分多次调用，一次只配一个 --list 或 --map。
+字段选择器契约：**一次调用只配一个 --list 或 --map，多字段分多次调用**。
+2026-11-15 第 1 案（伊利落卡）、2026-12-02 第 2 案（迈威落卡）坐实：重复
+--list/--map 或两者混用时 argparse 末值生效，所有 --item/--entry 静默错归
+最后一个字段——项数校验拦不住（总数对、归属错）。第 2 案修根（硬规则
+「第 2 次禁止再打补丁」触发）：_StoreOnce action 在 parse 阶段对「同一选择
+器重复」「--list 与 --map 混用」响亮报错（exit 2），不落盘。
 
 幂等：待加项已存在则跳过并提示，不产生重复项。
 """
@@ -277,15 +279,38 @@ def append_to_file(
     return {"path": str(path), "applied": applied, "skipped": skipped, "written": True}
 
 
+class _StoreOnce(argparse.Action):
+    """字段选择器旗标只许出现一次，重复即在 parse 阶段响亮失败。
+
+    背景（friction-log 2026-11-15 第 1 案 / 2026-12-02 第 2 案）：--list/--map
+    默认 store 行为下重复传参末值生效，前面字段的 --item/--entry 全部静默
+    错归最后一个字段，且「项数恰好 +N」校验拦不住（总数对、归属错）。本
+    action 把违反「一次只配一个字段」契约的调用变成 parse 错误（exit 2），
+    而不是写坏 frontmatter。
+    """
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: object, option_string: str | None = None) -> None:
+        seen: set[str] = getattr(namespace, "used_selectors", set())
+        if self.dest in seen:
+            parser.error(
+                f"{option_string} 在一次调用里只能出现一次；"
+                "要改多个字段请分多次调用（一次只配一个 --list 或 --map）"
+            )
+        namespace.used_selectors = seen | {self.dest}
+        setattr(namespace, self.dest, values)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file", type=Path)
-    parser.add_argument("--list", dest="list_field", help="列表字段名（如 ticker/based_on）")
+    parser.add_argument("--list", dest="list_field", action=_StoreOnce, help="列表字段名（如 ticker/based_on）；一次调用只能配一个字段")
     parser.add_argument("--item", action="append", default=[], help="待追加项（可重复）")
-    parser.add_argument("--map", dest="map_field", help="嵌套映射字段名（如 entity_salience）")
+    parser.add_argument("--map", dest="map_field", action=_StoreOnce, help="嵌套映射字段名（如 entity_salience）；一次调用只能配一个字段")
     parser.add_argument("--entry", action="append", default=[], help="KEY=VALUE（配合 --map，可重复）")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.list_field and args.map_field:
+        parser.error("--list 与 --map 不能在同一次调用混用；分两次跑（一次只配一个字段）")
     if not args.list_field and not args.map_field:
         parser.error("需要 --list 或 --map")
     if args.list_field and not args.item:
