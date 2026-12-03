@@ -182,6 +182,13 @@ class FormatTests(unittest.TestCase):
             "段落\n\n• 甲：1\n\n尾声",
         )
 
+    def test_dash_placeholder_data_rows_are_kept(self) -> None:
+        # A-I2：分隔行只按位置认（表格第 2 行）；数据区里全 `-` 的占位行是数据，不得静默吞掉
+        src = "| 甲 | 乙 |\n|---|---|\n| - | - |\n| 1 | 2 |"
+        self.assertEqual(fn.format_feishu_markdown(src), "• 甲：- | 乙：-\n• 甲：1 | 乙：2")
+        out = fn.format_feishu_markdown(src, table_style="markdown")
+        self.assertEqual(out.split("\n")[2], "| - | - |")
+
     def test_fenced_code_block_untouched(self) -> None:
         src = "```\n# 不是标题\n| 不是 | 表格 |\n```\n\n# 是标题"
         self.assertEqual(fn.format_feishu_markdown(src), "```\n# 不是标题\n| 不是 | 表格 |\n```\n\n**是标题**")
@@ -395,6 +402,123 @@ class TableChunkTests(unittest.TestCase):
         for chunk in chunks:
             self.assertLessEqual(len(chunk.encode("utf-8")), 200)
 
+    def test_header_only_table_with_heading_keeps_heading(self) -> None:
+        # A-I1(b)：仅表头的超预算表 + 片首小标题——退行硬切后小标题不得被覆盖丢失
+        text = "**小标题**\n\n| " + "超" * 300 + " | 乙 |\n| --- | --- |"
+        chunks = fn.chunk_text(text, _fits(200))
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(chunks[0].startswith("**小标题**"), chunks[0][:40])
+        self.assertEqual(_squash("".join(chunks)), _squash(text))
+
+    def test_oversized_table_header_with_data_rows_no_valueerror(self) -> None:
+        # A-I1(a)：宽表头 + 数据行、预算卡在表头内——不得抛「单片预算过小」ValueError 整单不发；
+        # 退行硬切后字符守恒、每片 ≤ 预算
+        block = "| " + "宽" * 150 + " | 乙 |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |"
+        chunks = fn.chunk_text(block, _fits(400))
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-8")), 400)
+        self.assertEqual(_squash("".join(chunks)), _squash(block))
+
+    def test_table_single_oversized_row_hard_split_conserves(self) -> None:
+        # A-I3 M13：表格中部单行超预算——该行必须被硬切，单片不得超预算、内容零丢失
+        block = (
+            "| 代码 | 名称 |\n| --- | --- |\n"
+            "| 1 | 2 |\n"
+            "| " + "长" * 150 + " | x |\n"
+            "| 3 | 4 |"
+        )
+        chunks = fn.chunk_text(block, _fits(300))
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-8")), 300)
+        header_sq = _squash("| 代码 | 名称 |\n| --- | --- |")
+        joined = _squash("".join(chunks))
+        for _ in range(len(chunks) - 1):  # 剥掉每片重复表头后再比对
+            pos = joined.rfind(header_sq)
+            self.assertGreaterEqual(pos, 0)
+            joined = joined[:pos] + joined[pos + len(header_sq):]
+        self.assertEqual(joined, _squash(block))
+
+
+class ProbeBoundaryTests(unittest.TestCase):
+    """A-I3：fits 探针的承重预留——标题后缀（99/99）与页码标记（99/99）必须计入探针。
+
+    用真实 WebhookSender 的 fits（不联网）：构造恰好卡在「宽探针超限、真实发送形态
+    不超」窗口里的文本，探针少算任一预留即假绿（分片数确定后实际发送超限）。
+    """
+
+    @staticmethod
+    def _sender(max_bytes: int) -> fn.Sender:
+        settings = fn.FeishuSettings(webhook_url="https://example.invalid/hook")
+        return fn.make_sender(settings, "标题", max_bytes=max_bytes)
+
+    def test_probe_reserves_title_suffix_and_page_marker(self) -> None:
+        sender = self._sender(2000)
+        real_overhead = sender.measure("标题（1/2）", fn.page_marker(1, 2))
+        wide_overhead = sender.measure("标题（99/99）", fn.page_marker(99, 99))
+        self.assertGreater(wide_overhead, real_overhead)
+        # 取 n 使「真实形态差 1 字节内不超限、宽探针超限」：3n + real ≤ 1999 且 3n + wide > 2000
+        n = (1999 - real_overhead) // 3
+        chunk = "字" * n
+        self.assertFalse(sender.fits(chunk))  # 宽探针判定超限 → 必须分片
+        self.assertLessEqual(sender.measure("标题（1/2）", chunk + fn.page_marker(1, 2)), 2000)
+        chunks = fn.chunk_text(chunk, sender.fits)
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual("".join(chunks), chunk)  # 硬切字符守恒
+        total = len(chunks)
+        for index, piece in enumerate(chunks):
+            body = piece + (fn.page_marker(index + 1, total) if total > 1 else "")
+            self.assertLessEqual(sender.measure(f"标题（{index + 1}/{total}）", body), 2000)
+
+    def test_table_probe_includes_leading_heading(self) -> None:
+        sender = self._sender(1000)
+        heading = "**" + "标" * 30 + "**"
+        rows = "\n".join(f"| r{i:02d} | {'值' * 13} |" for i in range(30))
+        text = heading + "\n\n| 代码 | 名称 |\n| --- | --- |\n" + rows
+        chunks = fn.chunk_text(text, sender.fits)
+        self.assertGreater(len(chunks), 2)
+        self.assertTrue(chunks[0].startswith(heading))
+        total = len(chunks)
+        for index, piece in enumerate(chunks):  # 每片按真实发送形态计量不得超限（M15 杀手）
+            body = piece + fn.page_marker(index + 1, total)
+            self.assertLessEqual(sender.measure(f"标题（{index + 1}/{total}）", body), 1000)
+
+
+class MaxTablesChunkTests(unittest.TestCase):
+    """A-I4(a)：飞书 JSON 2.0 卡单卡最多 5 个表格组件——chunk_text 按 max_tables 断片。"""
+
+    @staticmethod
+    def _tables(count: int) -> str:
+        return "\n\n".join(f"| 表{i} |\n| --- |\n| {i}-甲 | {i}-乙 |" for i in range(count))
+
+    @staticmethod
+    def _table_blocks(chunk: str) -> int:
+        return sum(1 for part in fn._split_paragraphs(chunk) if fn.is_table_block(part))
+
+    def test_six_tables_split_into_two_chunks(self) -> None:
+        chunks = fn.chunk_text(self._tables(6), _fits(100000), max_tables=5)
+        self.assertEqual(len(chunks), 2)
+        for chunk in chunks:
+            self.assertLessEqual(self._table_blocks(chunk), 5)
+        self.assertEqual(_squash("".join(chunks)), _squash(self._tables(6)))
+
+    def test_max_tables_none_keeps_single_chunk(self) -> None:
+        self.assertEqual(len(fn.chunk_text(self._tables(6), _fits(100000))), 1)
+
+    def test_table_limit_interacts_with_byte_budget(self) -> None:
+        # 两个约束同时生效：第 6 张表自身超字节 → 先按表数断片，新片内再按数据行拆表
+        big = "| 大表 |\n| --- |\n" + "\n".join(f"| {i} | {'值' * 50} |" for i in range(40))
+        text = self._tables(5) + "\n\n" + big
+        chunks = fn.chunk_text(text, _fits(600), max_tables=5)
+        self.assertGreater(len(chunks), 2)
+        for chunk in chunks:
+            self.assertLessEqual(self._table_blocks(chunk), 5)
+            self.assertLessEqual(len(chunk.encode("utf-8")), 600)
+        joined = _squash("".join(chunks))
+        for i in range(40):  # 大表每个数据行都完整出现在拼接里（重发表头不计）
+            self.assertIn(_squash(f"| {i} |"), joined)
+
 
 # ---------------------------------------------------------------------------
 # 签名 / 关键词
@@ -550,6 +674,22 @@ class WebhookSendTests(_ServerCase):
         self.assertNotIn("schema", card)
         self.assertEqual(self._lark_md(self.server.requests[0]), "**晨报**\n\n• 甲：1 | 乙：2")
 
+    def test_v2_push_splits_at_max_tables_per_card(self) -> None:
+        # A-I4(a)：v2 卡六张小表（远小于字节预算）→ 按单卡 5 表上限断成两片
+        text = "# 晨报\n\n" + "\n\n".join(f"| 表{i} |\n| --- |\n| {i} |" for i in range(6))
+        result = self.push(self.webhook(), text, title="晨报")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["chunks"], 2)
+        for request in self.server.requests:
+            content = self._lark_md(request)
+            self.assertLessEqual(content.count("\n| --- |"), 5)
+
+    def test_v1_push_not_limited_by_table_count(self) -> None:
+        text = "# 晨报\n\n" + "\n\n".join(f"| 表{i} |\n| --- |\n| {i} |" for i in range(6))
+        result = self.push(self.webhook(card_version=1), text, title="晨报")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["chunks"], 1)
+
 
 # ---------------------------------------------------------------------------
 # App Bot 链
@@ -619,6 +759,16 @@ class AppBotSendTests(_ServerCase):
         card = json.loads(self.server.requests[1]["body"]["content"])
         self.assertEqual(card["schema"], "2.0")
         self.assertEqual(_card_md(card), "**晨报**\n\n正文")
+
+    def test_token_fetched_once_across_multi_chunk_send(self) -> None:
+        # A-I3 M22：tenant_access_token 必须缓存——多片发送只请求一次
+        text = "\n\n".join(f"段{i}" + "字" * 60 for i in range(30))
+        result = self.push(self.appbot(), text, max_bytes=2000)
+        self.assertTrue(result["ok"])
+        self.assertGreater(result["chunks"], 1)
+        token_calls = [r for r in self.server.requests
+                       if r["path"].startswith("/open-apis/auth/v3/tenant_access_token")]
+        self.assertEqual(len(token_calls), 1)
 
 
 # ---------------------------------------------------------------------------
@@ -767,6 +917,67 @@ class LedgerTests(_ServerCase):
         self.push(settings, "正文", ledger=None)
         self.assertEqual(len(self.server.requests), 2)
 
+    def test_ledger_records_via_per_chunk(self) -> None:
+        # A-I4(c)：账本行带 via 字段——`ok` 只证送达，卡片/文本兜底看这里
+        self.push(self.webhook(), "# 晨报\n\n正文")
+        entry = json.loads((self.tmp / "ledger.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(entry["via"], ["card"])
+        self.server.responses = [{"json": {"code": 19024, "msg": "Key Words Not Found"}}]
+        second = self.push(self.webhook(), "# 晨报\n\n第二单", force=True)
+        self.assertTrue(second["ok"])
+        last = json.loads((self.tmp / "ledger.jsonl").read_text().splitlines()[-1])
+        self.assertTrue(last["via"][0].startswith("text-fallback"), last["via"])
+
+    def test_resume_tolerates_bad_done_values(self) -> None:
+        # A-M14：断点续推遇 done 负数 / 非整数 → 钳位按 0 重推，不越界不炸
+        self.server.responses = [{"json": {"code": 0}}] + [{"json": {"code": 99999}}] * 2
+        first = self.push(self.webhook(), self.LONG, max_bytes=2000)
+        self.assertFalse(first["ok"])
+        ledger = self.tmp / "ledger.jsonl"
+        for bad in (-1, "bad"):
+            entries = [json.loads(line) for line in ledger.read_text().splitlines()]
+            entries[-1]["done"] = bad
+            ledger.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n",
+                              encoding="utf-8")
+            with self.subTest(bad=bad):
+                second = self.push(self.webhook(), self.LONG, max_bytes=2000)
+                self.assertTrue(second["ok"])
+                self.assertEqual(second["resumed_from"], 0)
+
+    def test_already_sent_tolerates_bad_done(self) -> None:
+        self.push(self.webhook(), "# 晨报\n\n正文")
+        ledger = self.tmp / "ledger.jsonl"
+        entries = [json.loads(line) for line in ledger.read_text().splitlines()]
+        entries[-1]["done"] = "bad"
+        ledger.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n",
+                          encoding="utf-8")
+        second = self.push(self.webhook(), "# 晨报\n\n正文")
+        self.assertTrue(second["skipped"])
+
+    def test_ledger_write_failure_is_logged_not_raised(self) -> None:
+        # A-M14：账本写失败（路径是目录）不炸——发送照常完成，stderr 有警告可见
+        blocked = self.tmp / "dir-as-ledger"
+        blocked.mkdir()
+        logs: list[str] = []
+        with patch.object(fn, "log", logs.append):
+            result = self.push(self.webhook(), "# 晨报\n\n正文", ledger=blocked)
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(self.server.requests), 1)
+        self.assertTrue(any("账本写入失败" in message for message in logs), logs)
+
+    def test_fingerprint_changes_with_card_config(self) -> None:
+        # A-M4：卡片版式 / 域 / 签名密钥变化 → 新单，避免半途改配置后续推错位
+        base = fn.FeishuSettings(webhook_url="https://a.invalid/hook", webhook_secret="s1")
+        variants = (
+            fn.FeishuSettings(webhook_url="https://a.invalid/hook", webhook_secret="s1", card_version=1),
+            fn.FeishuSettings(webhook_url="https://a.invalid/hook", webhook_secret="s1", domain="lark"),
+            fn.FeishuSettings(webhook_url="https://a.invalid/hook", webhook_secret="s2"),
+        )
+        baseline = fn.sender_fingerprint(fn.make_sender(base, "T"), "body")
+        for variant in variants:
+            other = fn.sender_fingerprint(fn.make_sender(variant, "T"), "body")
+            self.assertNotEqual(baseline, other, msg=str(variant))
+
 
 # ---------------------------------------------------------------------------
 # CLI
@@ -811,7 +1022,10 @@ class CliTests(_ServerCase):
         code, out, err = self._run(["--file", str(self._report()), "--ledger", str(self.tmp / "l.jsonl")],
                                    fn.FeishuSettings())
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["reason"], "not_configured")
+        payload = json.loads(out)
+        self.assertEqual(payload["reason"], "not_configured")
+        self.assertIsNone(payload["via"])  # A-M11：契约键补齐
+        self.assertEqual(payload["detail"], "")
         self.assertIn("跳过", err)
         self.assertEqual(self.server.requests, [])
 
@@ -819,7 +1033,9 @@ class CliTests(_ServerCase):
         settings = fn.FeishuSettings(app_id="cli_x", app_secret="s")
         code, out, err = self._run(["--file", str(self._report()), "--ledger", str(self.tmp / "l.jsonl")], settings)
         self.assertEqual(code, 1)
-        self.assertEqual(json.loads(out)["reason"], "app_bot_partial")
+        payload = json.loads(out)
+        self.assertEqual(payload["reason"], "app_bot_partial")
+        self.assertIsNone(payload["via"])  # A-M11：契约键补齐
         self.assertIn("FEISHU_CHAT_ID", err)
 
     def test_dry_run_no_network(self) -> None:
@@ -864,6 +1080,38 @@ class CliTests(_ServerCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(self.server.requests[1]["body"]["card"]["schema"], "2.0")
+
+    def test_check_flags_max_bytes_below_floor(self) -> None:
+        # A-M6：--check 校验预算下限——不再打印 OK 却在推送时才被拒绝
+        code, out, _ = self._run(["--check"], self.webhook(max_bytes=500))
+        self.assertEqual(code, 1)
+        self.assertIn("低于下限", out)
+
+    def test_push_value_error_emits_contract_json_exit_2(self) -> None:
+        # A-M11：ValueError 路径也输出一行契约 JSON（ok/skipped/sent/chunks/via/detail）
+        path = self.tmp / "empty.md"
+        path.write_text("---\ntitle: x\n---\n", encoding="utf-8")
+        code, out, err = self._run(
+            ["--file", str(path), "--ledger", str(self.tmp / "l.jsonl")], self.webhook(),
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("内容为空", err)
+        payload = json.loads(out)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["reason"], "error")
+        self.assertIsNone(payload["via"])
+        self.assertIn("内容为空", payload["detail"])
+
+    def test_push_brief_highlights_text_fallback(self) -> None:
+        # A-I4(c)：降级文本在简报里高亮，不再只躺在 stdout JSON 的 via 里
+        self.server.responses = [{"json": {"code": 19024, "msg": "Key Words Not Found"}}]
+        code, out, err = self._run(
+            ["--file", str(self._report()), "--ledger", str(self.tmp / "l.jsonl")],
+            self.webhook(webhook_keyword="股票"),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("降级文本", err)
+        self.assertIn("text-fallback", err)
 
 
 if __name__ == "__main__":

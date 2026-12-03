@@ -326,9 +326,11 @@ Longbridge Skill/CLI 是独立 Agent 扩展，不是本脚本的内置数据源�
 版式与可靠性：
 
 - 卡片默认 **JSON 2.0**（2026-12-03 试验卡实测 Webhook 收 2.0 卡 code=0、表格渲染正常）：标题转加粗、**管道表保留 md 表格语法直排**（客户端渲染为真表格）、列表转 `•`、引用去标记；围栏代码块原样保留。超预算断表时每片重发表头+分隔行，单片仍是完整表格。`FEISHU_CARD_VERSION=1` 回滚旧版（表格转「列：值」行，每行自带列名）。
-- 卡片（interactive）优先、纯文本兜底；超长按**序列化后的实际请求体字节数**分片（Webhook 官方上限 20KB、App Bot 卡片 30KB），多片时标题带「i/n」后缀、片尾带页码，片间停 1 秒。
-- 发送账本 `data/.state/feishu-sent.jsonl`：同一内容整单推成功后自动跳过；分片半途失败重跑时从断点续推，不重发已成功的片。手工重发加 `--force`。
-- App Bot 直接调 OpenAPI（`im/v1/messages`，带 `uuid` 幂等键），不依赖 lark-oapi SDK，零新增依赖。
+- **JSON 2.0 卡官方限制**（open.feishu.cn《表格》文档；2026-12-03 评审 A-M8 补录）：① **单张卡片最多 5 个表格组件**——超限卡被拒（HTTP 200 `code=11246` / 内层 `ErrCode 11310 card table number over limit`）后整片退回文本，v2 分片已内置「单片 ≤5 张表」约束（片内表数达 5 即断片，字节预算同时生效）；② markdown 元素**不支持 CodeBlock**——围栏代码块原样透传不渲染；③ 需飞书客户端 **≥7.20**，低版本只显示标题与升级提示。
+- 卡片（interactive）优先、纯文本兜底；超长按**序列化后的实际请求体字节数**分片（Webhook 官方上限 20KB、App Bot 卡片 30KB），多片时标题带「i/n」后缀、片尾带页码，片间停 1 秒。卡片发送失败自动降级文本时，stdout JSON 的 `via` 记 `text-fallback（卡片失败：…）`、**简报同步警告「第 N 片已降级文本」**——`ok` 只证明送达，**版式看 `via`，勿只看账本**（2026-12-03 首推收盘档首片 8 表撞 5 表上限降级文本、账本照记 ok，评审 A-I4 教训）。
+- 发送账本 `data/.state/feishu-sent.jsonl`：同一内容整单推成功后自动跳过；分片半途失败重跑时从断点续推，不重发已成功的片。手工重发加 `--force`。账本行自 2026-12-03 起带 `via` 字段（每片版式：`card` / `text-fallback（…）`）。
+- **at-least-once 披露**（评审 A-M5）：极端形态下可能重复——卡片已送达但 30s 超时回包丢失 → 同片文本兜底再发一份；发送成功与账本写入之间进程被杀 → 重跑会重发该片。常规路径有账本去重与 `uuid` 幂等键兜着，不承诺「绝不重复」。
+- App Bot 直接调 OpenAPI（`im/v1/messages`，带 `uuid` 幂等键），不依赖 lark-oapi SDK，零新增依赖。**App Bot 链仅回环单测覆盖、未经真机验证**（评审 A-M12；生产渠道为 Webhook 群机器人，App Bot 供备用）。
 
 ```bash
 python3 tools/daily-watch/scripts/feishu_notify.py --check                    # 只读诊断，不发送

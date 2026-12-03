@@ -62,6 +62,8 @@ LEDGER_REL = Path(".state") / "feishu-sent.jsonl"
 DEFAULT_MAX_BYTES = 20000
 DEFAULT_CARD_VERSION = 2
 MIN_MAX_BYTES = 1000
+# 飞书 JSON 2.0 卡官方限制：单张卡片最多 5 个表格组件（超限 HTTP 200 code=11246 / ErrCode 11310）
+MAX_TABLES_PER_CARD = 5
 REQUEST_TIMEOUT = 30
 CHUNK_PAUSE_SECONDS = 1.0
 RATE_LIMIT_RETRY_SECONDS = 2.0
@@ -276,7 +278,9 @@ def _escape_cell(cell: str) -> str:
 def _flush_table(rows: list[str], out: list[str], table_style: str = "bullets") -> None:
     if not rows:
         return
-    parsed = [split_table_row(row) for row in rows if not SEPARATOR_ROW_RE.match(row)]
+    # 分隔行只按位置认（表格第 2 行）：数据区里全 `-` 的占位行是数据，不是分隔行
+    rows = [row for index, row in enumerate(rows) if not (index == 1 and SEPARATOR_ROW_RE.match(row))]
+    parsed = [split_table_row(row) for row in rows]
     if not parsed:
         out.extend(rows)
         return
@@ -396,8 +400,11 @@ def is_table_block(paragraph: str) -> bool:
     )
 
 
-def _split_table_rows(block: str, fits: Callable[[str], bool]) -> list[str]:
-    """超预算表格按数据行切，每片重发表头+分隔行——单片仍是完整可渲染的表格。"""
+def _split_table_rows(block: str, fits: Callable[[str], bool]) -> list[str] | None:
+    """超预算表格按数据行切，每片重发表头+分隔行——单片仍是完整可渲染的表格。
+
+    表头（连同探针里的片首小标题）连一个数据字符都装不下时返回 None，由调用方退回行/字符硬切。
+    """
     lines = block.split("\n")
     head, data = lines[:2], lines[2:]
     pieces: list[str] = []
@@ -413,6 +420,9 @@ def _split_table_rows(block: str, fits: Callable[[str], bool]) -> list[str]:
             if len(current) > len(head):
                 pieces.append("\n".join(current))
                 current = list(head)
+            if not fits("\n".join(current + [row[:1]])):
+                # 表头（连同探针里的片首小标题）连一个字符都装不下：交调用方退回行/字符硬切
+                return None
             piece, row = _hard_split_line(row, lambda s: fits("\n".join(current + [s])))
             pieces.append("\n".join(current + [piece]))
             current = list(head)
@@ -473,26 +483,35 @@ def _split_oversized(text: str, fits: Callable[[str], bool]) -> list[str]:
     return pieces or [""]
 
 
-def chunk_text(text: str, fits: Callable[[str], bool]) -> list[str]:
+def chunk_text(text: str, fits: Callable[[str], bool], max_tables: int | None = None) -> list[str]:
     """贪心分块：段落装得下就装；段落单独超预算时降级——表格按数据行切（每片重发表头）、
     其余按行、再按字符硬切。
 
     ``fits(chunk)`` 由调用方按「加上包装后的实际请求体字节数 ≤ 上限」判定。
+    ``max_tables`` 限制单片表格块数（飞书 JSON 2.0 卡官方上限 5 个表格组件，None=不限）——
+    片内表数达上限时即使字节装得下也断片。
     断点优先落在段落边界，片尾不留孤立小标题（随下片走）。
     """
     chunks: list[str] = []
     current: list[str] = []
+    tables_in_current = 0
     for paragraph in _split_paragraphs(text):
-        if fits("\n\n".join(current + [paragraph])):
+        is_table = is_table_block(paragraph)
+        room_left = max_tables is None or tables_in_current + (1 if is_table else 0) <= max_tables
+        if fits("\n\n".join(current + [paragraph])) and room_left:
             current.append(paragraph)
+            tables_in_current += 1 if is_table else 0
             continue
-        # 当前片装不下这一段：先结算——尾部若是小标题则挪到下一片
+        # 当前片装不下这一段（字节或表数超限）：先结算——尾部若是小标题则挪到下一片
         tail = [current.pop()] if current and _is_heading_like(current[-1]) else []
         if current:
             chunks.append("\n\n".join(current))
         current = tail
-        if fits("\n\n".join(current + [paragraph])):
+        tables_in_current = 0
+        room_left = max_tables is None or (1 if is_table else 0) <= max_tables
+        if fits("\n\n".join(current + [paragraph])) and room_left:
             current.append(paragraph)
+            tables_in_current += 1 if is_table else 0
             continue
         # 这一段单独都超预算：表格按数据行切（每片重发表头），其余连同挪来的小标题按行硬分
         if is_table_block(paragraph):
@@ -501,11 +520,13 @@ def chunk_text(text: str, fits: Callable[[str], bool]) -> list[str]:
                 return fits("\n\n".join(current + [piece]))
 
             pieces = _split_table_rows(paragraph, table_fits)
-            if len(pieces) <= 1 and (not pieces or pieces[0] == paragraph):
-                # 表头都装不下等极端形态：退回行/字符硬切（表格形态舍弃，内容不丢）
-                pieces = _split_oversized(paragraph, table_fits)
-            elif current:
-                pieces[0] = "\n\n".join(current + [pieces[0]])
+            if not pieces:
+                # 表头（连同片首小标题）装不下 / 仅表头无数据行：退回行/字符硬切（表格形态舍弃，内容不丢）
+                pieces = _split_oversized("\n\n".join(current + [paragraph]), fits)
+            else:
+                if current:
+                    pieces[0] = "\n\n".join(current + [pieces[0]])
+                tables_in_current = 1  # 拆出的每片都是完整表格块；片尾这片计入下片表数
         else:
             pieces = _split_oversized("\n\n".join(current + [paragraph]), fits)
         chunks.extend(pieces[:-1])
@@ -761,8 +782,13 @@ def make_sender(settings: FeishuSettings, title: str, max_bytes: int | None = No
 
 
 def sender_fingerprint(sender: Sender, formatted: str) -> str:
-    """发送账本的键：模式 + 目标 + 标题 + 预算 + 版式化正文——任一变化即视为新内容。"""
-    parts = [sender.mode, sender.target, sender.title, str(sender.max_bytes), sender.keyword, formatted]
+    """发送账本的键：模式 + 目标 + 标题 + 预算 + 关键词 + 卡片版式 + 域 + 签名密钥 + 版式化正文
+    ——任一变化即视为新内容（配置半途切换后按新单整推，避免断点续推错位）。"""
+    parts = [
+        sender.mode, sender.target, sender.title, str(sender.max_bytes), sender.keyword,
+        str(sender.settings.card_version), sender.settings.domain, sender.settings.webhook_secret,
+        formatted,
+    ]
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -773,18 +799,23 @@ def sender_fingerprint(sender: Sender, formatted: str) -> str:
 
 def ledger_write(
     path: Path | None, key: str, *, status: str, done: int, total: int,
-    mode: str, title: str, report: str,
+    mode: str, title: str, report: str, via: list[str] | None = None,
 ) -> None:
     if path is None:
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
     entry = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "key": key, "status": status, "done": done, "total": total,
         "mode": mode, "title": title, "report": report,
     }
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(_dumps(entry) + "\n")
+    if via is not None:
+        entry["via"] = list(via)  # 每片版式（card / text-fallback…）——账本只证送达，版式看这里
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(_dumps(entry) + "\n")
+    except OSError as exc:
+        log(f"发送账本写入失败（{exc}）——已发片未记账，重跑会重发")
 
 
 def ledger_latest(path: Path | None, key: str) -> dict[str, Any] | None:
@@ -821,7 +852,10 @@ def push_report(
     if not formatted:
         raise ValueError("报告去版式后内容为空")
     sender = make_sender(settings, title, max_bytes)
-    chunks = chunk_text(formatted, sender.fits)
+    chunks = chunk_text(
+        formatted, sender.fits,
+        max_tables=MAX_TABLES_PER_CARD if settings.card_version >= 2 else None,
+    )
     total = len(chunks)
     key = sender_fingerprint(sender, formatted)
     result: dict[str, Any] = {
@@ -834,10 +868,20 @@ def push_report(
     if not force:
         previous = ledger_latest(ledger, key)
         if previous and previous.get("status") == "ok":
-            result.update(skipped=True, reason="already_sent", sent=int(previous.get("done", total)))
+            try:
+                done = int(previous.get("done", total))
+            except (TypeError, ValueError):
+                log(f"账本 done 字段异常（{previous.get('done')!r}），按全量已发处理")
+                done = total
+            result.update(skipped=True, reason="already_sent", sent=max(0, done))
             return result
         if previous:
-            start = min(int(previous.get("done", 0)), total)
+            try:
+                done = int(previous.get("done", 0))
+            except (TypeError, ValueError):
+                log(f"账本 done 字段异常（{previous.get('done')!r}），按 0 重推")
+                done = 0
+            start = max(0, min(done, total))
     result["resumed_from"] = start
     result["bytes"] = [
         sender.measure(
@@ -853,7 +897,7 @@ def push_report(
     def record(status: str, done: int) -> None:
         ledger_write(
             ledger, key, status=status, done=done, total=total,
-            mode=sender.mode, title=title, report=report,
+            mode=sender.mode, title=title, report=report, via=result["via"],
         )
 
     sent = 0
@@ -917,6 +961,10 @@ def run_check(settings: FeishuSettings) -> int:
         print("  [FAIL] 未配置：请复制 tools/daily-watch/config-examples/feishu.env.example "
               "到 config/feishu.env 并填写")
         return 1
+    if settings.max_bytes < MIN_MAX_BYTES:
+        print(f"  [FAIL] 单片上限：{settings.max_bytes} 字节低于下限 {MIN_MAX_BYTES}"
+              "——实际推送会被拒绝，请调大 FEISHU_MAX_BYTES")
+        return 1
     print(f"  [OK] 单片上限：{settings.max_bytes} 字节（按请求体计，超长自动分片）")
     version_note = "JSON 2.0，表格直排" if settings.card_version >= 2 else "旧版 v1，表格转「列：值」行"
     print(f"  [OK] 卡片版式：v{settings.card_version}（{version_note}）")
@@ -976,13 +1024,13 @@ def main(argv: list[str] | None = None) -> int:
                 + ", ".join(missing_app_bot_keys(settings)) + "——未推送")
             print(_dumps({
                 "ok": False, "skipped": True, "reason": "app_bot_partial", "mode": "",
-                "title": title, "chunks": 0, "sent": 0,
+                "title": title, "chunks": 0, "sent": 0, "via": None, "detail": "",
             }))
             return 1
         log("飞书未配置（config/feishu.env），跳过推送")
         print(_dumps({
             "ok": True, "skipped": True, "reason": "not_configured", "mode": "",
-            "title": title, "chunks": 0, "sent": 0,
+            "title": title, "chunks": 0, "sent": 0, "via": None, "detail": "",
         }))
         return 0
     try:
@@ -992,12 +1040,19 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as exc:
         log(str(exc))
+        print(_dumps({
+            "ok": False, "skipped": True, "reason": "error", "mode": settings.mode,
+            "title": title, "chunks": 0, "sent": 0, "via": None, "detail": str(exc),
+        }))
         return 2
     print(_dumps(result))
     if result["skipped"]:
         log(f"跳过推送（{result['reason']}）")
     elif result["ok"]:
         log(f"已推送 {result['sent']}/{result['chunks']} 片（{result['mode']}）")
+        for index, via in enumerate(result.get("via") or [], 1):
+            if "text-fallback" in via:
+                log(f"⚠️ 第 {index} 片卡片发送失败已降级文本——{via}")
     else:
         log(f"推送失败：{result['detail']}")
     return 0 if result["ok"] else 1
