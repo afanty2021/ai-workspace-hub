@@ -206,6 +206,19 @@ def test_non_observation_lines_outside_section_are_not_flagged(tmp_path: Path) -
     assert check_module_number_ledger(root)["ok"] is True
 
 
+def test_last_row_flush_against_next_heading_stays_inside(tmp_path: Path) -> None:
+    # C-M3（2026-12-03 晚评审）：观察行=段末行且紧贴下一二级标题（无空行）——段界闭区间锁。
+    # 变异为开区间（first < no < last）会把紧贴输入的段末行误报段外，本夹具使其红。
+    root = _make_ws(
+        tmp_path,
+        {"a.md": "# A\n四模块第 48 次应用。\n"},
+        "- 2026-12-03（R1）：四模块第 48 次——紧贴标题的段末行",
+    )
+    result = check_module_number_ledger(root)
+    assert result["ok"] is True, result
+    assert result["outside_rows"] == []
+
+
 def test_rows_inside_section_with_compound_numbers_not_flagged(tmp_path: Path) -> None:
     # 段内合写行（斜杠/波浪）正常入账，不被当段外行。
     root = _make_ws(

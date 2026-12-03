@@ -153,6 +153,17 @@ def append_to_file(
         raise SystemExit("ERROR: --list 需要 --item")
     if map_field is not None and not entries:
         raise SystemExit("ERROR: --map 需要 --entry KEY=VALUE")
+    # ④ 值空值家族（2026-12-03 max 评审 C-M2 修根，覆盖 4 形态+API）：空串/纯空白 item、
+    # 空键/空值 entry 一律非法——此前 `not args.item` 对 [""] 为假值放行、`=` 检查只验
+    # 分隔符不验两侧，空值写进 frontmatter 属「错归写盘」家族，靠 YAML 复验兜底=静默失败。
+    for value in items or ():
+        if not value.strip():
+            raise SystemExit(f"ERROR: --item 不能为空串或纯空白（收到 {value!r}）")
+    for key, value in entries or ():
+        if not key.strip():
+            raise SystemExit(f"ERROR: --entry 的键不能为空（收到 {key!r}={value!r}）")
+        if not value.strip():
+            raise SystemExit(f"ERROR: --entry 的值不能为空串或纯空白（收到 {key!r}={value!r}）")
 
     # 保留 BOM 与换行风格（读侧 utf-8-sig + universal newlines 会剥掉二者，写出前还原）
     raw_bytes = path.read_bytes()
@@ -355,7 +366,13 @@ def main() -> int:
         if "=" not in e:
             parser.error("--entry 格式须为 KEY=VALUE")
         key, value = e.split("=", 1)
+        # 值空值家族 CLI 前置（2026-12-03 max 评审 C-M2；API 层共用契约同款兜底）
+        if not key.strip() or not value.strip():
+            parser.error(f"--entry 的键与值不能为空串或纯空白（收到 {e!r}）")
         entries.append((key, value))
+    for value in args.item:
+        if not value.strip():
+            parser.error(f"--item 不能为空串或纯空白（收到 {value!r}）")
     result = append_to_file(
         args.file,
         list_field=args.list_field,

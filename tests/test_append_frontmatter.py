@@ -428,5 +428,73 @@ class SelectorPairingGuardTests(unittest.TestCase):
         self.assertEqual(m["entity_salience"], {"601899.SH": "core", "600660.SH": "core"})
 
 
+
+class BlankValueGuardTests(unittest.TestCase):
+    """值空值家族契约（2026-12-03 max 评审 C-M2 修根）。
+
+    选择器空串已堵（A-M3），但值侧四形态此前放行：`--item ''` → 写 `- ''`、
+    `--item '  '` → 写纯空白、`--entry '=v'` → 写空键、`--entry 'k='` → 写空值
+    （根因 `not args.item` 对 [""] 为假值、`=` 检查只验分隔符不验两侧；Python API
+    同样放行）。修根：契约判定落在 CLI 与 API 共用的 append_to_file 里，四形态
+    一律 SystemExit 且文件零字节变动。
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _fixture(self) -> Path:
+        return write(
+            self.root,
+            "blank.md",
+            "id: E1\nbased_on:\n- x.md\nticker:\n- 601899.SH\n",
+        )
+
+    def _assert_rejected(self, argv: list[str]) -> None:
+        path = self._fixture()
+        before = path.read_text(encoding="utf-8")
+        with self.assertRaises(SystemExit) as cm:
+            with mock.patch.object(sys, "argv", ["append_frontmatter.py"] + argv):
+                APPEND.main()
+        self.assertEqual(cm.exception.code, 2, argv)
+        self.assertEqual(path.read_text(encoding="utf-8"), before, argv)
+
+    def test_cli_blank_item_empty_string_rejected(self) -> None:
+        self._assert_rejected([str(self._fixture()), "--list", "based_on", "--item", ""])
+
+    def test_cli_blank_item_whitespace_only_rejected(self) -> None:
+        self._assert_rejected([str(self._fixture()), "--list", "based_on", "--item", "  "])
+
+    def test_cli_blank_entry_key_rejected(self) -> None:
+        self._assert_rejected([str(self._fixture()), "--map", "entity_salience", "--entry", "=core"])
+
+    def test_cli_blank_entry_value_rejected(self) -> None:
+        self._assert_rejected([str(self._fixture()), "--map", "entity_salience", "--entry", "600660.SH="])
+        self._assert_rejected([str(self._fixture()), "--map", "entity_salience", "--entry", "600660.SH=  "])
+
+    def test_api_enforces_same_blank_value_contract(self) -> None:
+        path = self._fixture()
+        before = path.read_text(encoding="utf-8")
+        for kwargs in (
+            {"list_field": "based_on", "items": [""]},
+            {"list_field": "based_on", "items": [" "]},
+            {"map_field": "entity_salience", "entries": [(" ", "core")]},
+            {"map_field": "entity_salience", "entries": [("600660.SH", "")]},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(SystemExit):
+                    APPEND.append_to_file(path, **kwargs)
+                self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_nonblank_values_still_accepted(self) -> None:
+        path = self._fixture()
+        result = APPEND.append_to_file(path, list_field="based_on", items=["值得写的条目"])
+        self.assertTrue(result["written"])
+        self.assertIn("- 值得写的条目", path.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()
