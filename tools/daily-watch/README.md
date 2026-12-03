@@ -321,10 +321,11 @@ Longbridge Skill/CLI 是独立 Agent 扩展，不是本脚本的内置数据源�
 | `FEISHU_RECEIVE_ID_TYPE` | `chat_id`（缺省）/ `open_id` / `union_id` / `user_id` / `email` |
 | `FEISHU_DOMAIN` | `feishu`（缺省）/ `lark`（国际版） |
 | `FEISHU_MAX_BYTES` | 单条消息请求体上限，缺省 20000 字节 |
+| `FEISHU_CARD_VERSION` | 卡片版式：`2`（缺省，卡片 JSON 2.0，表格直排）/ `1`（旧版，表格转「列：值」行） |
 
 版式与可靠性：
 
-- Markdown → lark_md：标题转加粗、管道表转「列：值」行（每行自带列名，断片后仍可读）、列表转 `•`、引用去标记；围栏代码块原样保留。
+- 卡片默认 **JSON 2.0**（2026-12-03 试验卡实测 Webhook 收 2.0 卡 code=0、表格渲染正常）：标题转加粗、**管道表保留 md 表格语法直排**（客户端渲染为真表格）、列表转 `•`、引用去标记；围栏代码块原样保留。超预算断表时每片重发表头+分隔行，单片仍是完整表格。`FEISHU_CARD_VERSION=1` 回滚旧版（表格转「列：值」行，每行自带列名）。
 - 卡片（interactive）优先、纯文本兜底；超长按**序列化后的实际请求体字节数**分片（Webhook 官方上限 20KB、App Bot 卡片 30KB），多片时标题带「i/n」后缀、片尾带页码，片间停 1 秒。
 - 发送账本 `data/.state/feishu-sent.jsonl`：同一内容整单推成功后自动跳过；分片半途失败重跑时从断点续推，不重发已成功的片。手工重发加 `--force`。
 - App Bot 直接调 OpenAPI（`im/v1/messages`，带 `uuid` 幂等键），不依赖 lark-oapi SDK，零新增依赖。

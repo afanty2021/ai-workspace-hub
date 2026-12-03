@@ -45,6 +45,13 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+def _card_md(card: dict[str, Any]) -> str:
+    """卡片正文文本，v2（schema 2.0 / body.elements / markdown）与 v1（div/lark_md）两版通吃。"""
+    if card.get("schema") == "2.0":
+        return card["body"]["elements"][0]["content"]
+    return card["elements"][0]["text"]["content"]
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 （http.server 约定命名）
         length = int(self.headers.get("Content-Length") or 0)
@@ -193,6 +200,71 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(fn.derive_title("无标题", Path("x/stem.md")), "stem")
 
 
+class FormatV2Tests(unittest.TestCase):
+    """table_style="markdown"（卡片 JSON 2.0 版式）：表格保留 md 语法直排。"""
+
+    def test_table_kept_as_markdown_with_separator_normalized(self) -> None:
+        src = "| 代码 | 名称 |\n|:--|--:|\n| 600519 | 贵州茅台 |\n| 000001 | 平安银行 |"
+        out = fn.format_feishu_markdown(src, table_style="markdown")
+        lines = out.split("\n")
+        self.assertEqual(lines[0], "| 代码 | 名称 |")
+        self.assertEqual(lines[1], "| --- | --- |")
+        self.assertEqual(lines[2:], ["| 600519 | 贵州茅台 |", "| 000001 | 平安银行 |"])
+        self.assertTrue(fn.is_table_block(out))
+
+    def test_ragged_rows_padded_and_extra_columns_named(self) -> None:
+        src = "| 甲 | 乙 |\n|---|---|\n| 1 |\n| 2 | x | 多格 |"
+        out = fn.format_feishu_markdown(src, table_style="markdown")
+        self.assertEqual(
+            out,
+            "| 甲 | 乙 | 列3 |\n| --- | --- | --- |\n| 1 |  |  |\n| 2 | x | 多格 |",
+        )
+
+    def test_empty_header_cell_named(self) -> None:
+        out = fn.format_feishu_markdown("| | 乙 |\n|---|---|\n| 1 | 2 |", table_style="markdown")
+        self.assertTrue(out.startswith("| 列1 | 乙 |"), out[:30])
+
+    def test_literal_pipe_in_cell_re_escaped(self) -> None:
+        out = fn.format_feishu_markdown("| 备注 |\n|---|\n| a\\|b |", table_style="markdown")
+        self.assertEqual(out.split("\n")[2], "| a\\|b |")
+
+    def test_header_only_table_emits_header_and_separator(self) -> None:
+        out = fn.format_feishu_markdown("| 甲 | 乙 |\n|---|---|", table_style="markdown")
+        self.assertEqual(out, "| 甲 | 乙 |\n| --- | --- |")
+        self.assertTrue(fn.is_table_block(out))
+
+    def test_other_conversions_still_apply_around_tables(self) -> None:
+        src = "# 标题\n\n| 甲 |\n|---|\n| 1 |\n\n- 列表"
+        out = fn.format_feishu_markdown(src, table_style="markdown")
+        self.assertEqual(out, "**标题**\n\n| 甲 |\n| --- |\n| 1 |\n\n• 列表")
+
+    def test_fenced_table_untouched_in_v2(self) -> None:
+        src = "```\n| 不是 | 表格 |\n|---|---|\n```\n\n# 标题"
+        out = fn.format_feishu_markdown(src, table_style="markdown")
+        self.assertIn("| 不是 | 表格 |\n|---|---|", out)
+
+
+class CardVersionTests(unittest.TestCase):
+    def test_v2_card_schema_structure(self) -> None:
+        card = fn.build_card("标题", "正文", 2)
+        self.assertEqual(card["schema"], "2.0")
+        self.assertEqual(card["config"], {"update_multi": True})
+        self.assertEqual(card["header"]["title"]["content"], "标题")
+        self.assertEqual(card["header"]["template"], "blue")
+        self.assertEqual(card["body"]["direction"], "vertical")
+        self.assertEqual(card["body"]["elements"], [{"tag": "markdown", "content": "正文"}])
+        self.assertNotIn("elements", card)  # 旧版顶层 elements 不应出现
+
+    def test_v1_card_unchanged_and_default_is_v2(self) -> None:
+        v1 = fn.build_card("标题", "正文", 1)
+        self.assertNotIn("schema", v1)
+        self.assertEqual(v1["config"], {"wide_screen_mode": True})
+        self.assertEqual(v1["elements"][0]["text"]["tag"], "lark_md")
+        self.assertEqual(
+            fn.build_card("T", "B"), fn.build_card("T", "B", fn.DEFAULT_CARD_VERSION),
+        )
+
+
 # ---------------------------------------------------------------------------
 # 分片
 # ---------------------------------------------------------------------------
@@ -264,6 +336,66 @@ class ChunkTests(unittest.TestCase):
             self.assertLessEqual(sender.measure(f"{'标题' * 20}（{index + 1}/{total}）", body), 20000)
 
 
+class TableChunkTests(unittest.TestCase):
+    """v2 表格分片：表格是原子段落，超预算按数据行切且每片重发表头。"""
+
+    @staticmethod
+    def _table(rows: int) -> str:
+        head = "| 代码 | 名称 |\n| --- | --- |"
+        return head + "\n" + "\n".join(
+            f"| {i:03d} | 名称{i:03d}" + "长" * 20 + " |" for i in range(rows)
+        )
+
+    def test_is_table_block(self) -> None:
+        self.assertTrue(fn.is_table_block("| a |\n|---|\n| 1 |"))
+        self.assertFalse(fn.is_table_block("| a |\n| 1 |"))  # 无分隔行
+        self.assertFalse(fn.is_table_block("正文\n\n| a |\n|---|"))  # 首行非竖线
+        self.assertFalse(fn.is_table_block("| a |"))  # 单行
+
+    def test_split_table_rows_repeats_header_every_piece(self) -> None:
+        block = self._table(40)
+        pieces = fn._split_table_rows(block, _fits(600))
+        self.assertGreater(len(pieces), 2)
+        for piece in pieces:
+            self.assertLessEqual(len(piece.encode("utf-8")), 600)
+            self.assertTrue(fn.is_table_block(piece), piece[:30])
+            self.assertTrue(piece.startswith("| 代码 | 名称 |"), piece[:30])
+        rows = [line for piece in pieces for line in piece.split("\n")[2:]]
+        self.assertEqual(_squash("".join(rows)), _squash("".join(block.split("\n")[2:])))
+
+    def test_chunk_text_never_breaks_table_mid_row(self) -> None:
+        text = "开头段\n\n" + self._table(30)
+        chunks = fn.chunk_text(text, _fits(700))
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks[1:]:
+            self.assertTrue(chunk.startswith("| 代码 | 名称 |"), chunk[:30])
+        # 断表重发表头是设计内：从尾部剥掉重复表头（保留首个）后应与原文逐字一致
+        joined = _squash("".join(chunks))
+        header_sq = _squash("| 代码 | 名称 |\n| --- | --- |")
+        for _ in range(len(chunks) - 2):  # 首个表格片带原表头，其余每片多一份
+            pos = joined.rfind(header_sq)
+            self.assertGreaterEqual(pos, 0)
+            joined = joined[:pos] + joined[pos + len(header_sq):]
+        self.assertEqual(joined, _squash(text))
+
+    def test_heading_before_table_moves_with_first_table_piece(self) -> None:
+        text = "**小标题**\n\n" + self._table(30)
+        chunks = fn.chunk_text(text, _fits(700))
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(chunks[0].startswith("**小标题**"))
+        self.assertTrue(chunks[0].split("\n\n")[1].startswith("| 代码 | 名称 |"))
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-8")), 700)
+
+    def test_header_only_oversized_table_falls_back_to_hard_split(self) -> None:
+        huge = "| " + "超" * 300 + " | 乙 |\n| --- | --- |"
+        chunks = fn.chunk_text(huge, _fits(200))
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual(_squash("".join(chunks)), _squash(huge))
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-8")), 200)
+
+
 # ---------------------------------------------------------------------------
 # 签名 / 关键词
 # ---------------------------------------------------------------------------
@@ -290,7 +422,7 @@ class SignTests(unittest.TestCase):
 
 class WebhookSendTests(_ServerCase):
     def _lark_md(self, request: dict[str, Any]) -> str:
-        return request["body"]["card"]["elements"][0]["text"]["content"]
+        return _card_md(request["body"]["card"])
 
     def test_card_success_utf8_body_no_security_fields(self) -> None:
         settings = self.webhook()
@@ -394,6 +526,30 @@ class WebhookSendTests(_ServerCase):
         self.assertIsNone(fn.validate_webhook_url("http://[::1]:8080/hook"))
         self.assertIsNotNone(fn.validate_webhook_url("open.feishu.cn/x"))
 
+    def test_v2_card_payload_structure_and_table_passthrough(self) -> None:
+        text = "# 晨报\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |"
+        result = self.push(self.webhook(), text, title="晨报")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["card_version"], 2)
+        (request,) = self.server.requests
+        card = request["body"]["card"]
+        self.assertEqual(card["schema"], "2.0")
+        self.assertEqual(card["header"]["title"]["content"], "晨报")
+        self.assertEqual(card["body"]["elements"][0]["tag"], "markdown")
+        self.assertNotIn("elements", card)
+        content = self._lark_md(request)
+        self.assertIn("| 甲 | 乙 |", content)
+        self.assertIn("| 1 | 2 |", content)
+
+    def test_card_version_1_rolls_back_layout(self) -> None:
+        text = "# 晨报\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |"
+        result = self.push(self.webhook(card_version=1), text, title="晨报")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["card_version"], 1)
+        card = self.server.requests[0]["body"]["card"]
+        self.assertNotIn("schema", card)
+        self.assertEqual(self._lark_md(self.server.requests[0]), "**晨报**\n\n• 甲：1 | 乙：2")
+
 
 # ---------------------------------------------------------------------------
 # App Bot 链
@@ -455,8 +611,14 @@ class AppBotSendTests(_ServerCase):
 
     def test_keyword_prefix_applied(self) -> None:
         self.push(self.appbot(webhook_keyword="股票"), "正文")
-        content = json.loads(self.server.requests[1]["body"]["content"])
-        self.assertEqual(content["elements"][0]["text"]["content"], "股票\n正文")
+        card = json.loads(self.server.requests[1]["body"]["content"])
+        self.assertEqual(_card_md(card), "股票\n正文")
+
+    def test_v2_card_content_structure(self) -> None:
+        self.push(self.appbot(), "# 晨报\n\n正文", title="晨报")
+        card = json.loads(self.server.requests[1]["body"]["content"])
+        self.assertEqual(card["schema"], "2.0")
+        self.assertEqual(_card_md(card), "**晨报**\n\n正文")
 
 
 # ---------------------------------------------------------------------------
@@ -541,6 +703,15 @@ class SettingsTests(unittest.TestCase):
         with patch.dict("sys.modules", {"dotenv": None}):
             settings = fn.load_settings(self.config)
         self.assertEqual(settings.webhook_url, "https://q.invalid/hook")
+
+    def test_card_version_parsing_and_fallback(self) -> None:
+        self.assertEqual(fn.FeishuSettings().card_version, fn.DEFAULT_CARD_VERSION)
+        with patch.dict(os.environ, {"FEISHU_CARD_VERSION": "1"}, clear=True):
+            self.assertEqual(fn.load_settings(self.config).card_version, 1)
+        with patch.dict(os.environ, {"FEISHU_CARD_VERSION": "abc"}, clear=True):
+            self.assertEqual(fn.load_settings(self.config).card_version, fn.DEFAULT_CARD_VERSION)
+        with patch.dict(os.environ, {"FEISHU_CARD_VERSION": "3"}, clear=True):
+            self.assertEqual(fn.load_settings(self.config).card_version, fn.DEFAULT_CARD_VERSION)
 
 
 # ---------------------------------------------------------------------------
@@ -627,6 +798,7 @@ class CliTests(_ServerCase):
         self.assertIn("Webhook", out)
         self.assertIn("关键词：股票", out)
         self.assertIn("签名校验：未配置", out)
+        self.assertIn("卡片版式：v2", out)
         self.assertEqual(self.server.requests, [])
 
     def test_missing_file_exit_2(self) -> None:
@@ -678,6 +850,20 @@ class CliTests(_ServerCase):
         self.assertEqual(code, 1)
         self.assertFalse(json.loads(out)["ok"])
         self.assertIn("FEISHU_WEBHOOK_KEYWORD", err)
+
+    def test_cli_card_version_override(self) -> None:
+        body = "# 晨报\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |"
+        base = ["--file", str(self._report(body))]
+        code, out, _ = self._run(
+            base + ["--ledger", str(self.tmp / "l1.jsonl"), "--card-version", "1"], self.webhook(),
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn("schema", self.server.requests[0]["body"]["card"])
+        code, out, _ = self._run(
+            base + ["--ledger", str(self.tmp / "l2.jsonl"), "--card-version", "2"], self.webhook(),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.server.requests[1]["body"]["card"]["schema"], "2.0")
 
 
 if __name__ == "__main__":

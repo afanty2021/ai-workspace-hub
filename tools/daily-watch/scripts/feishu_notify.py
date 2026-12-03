@@ -7,8 +7,10 @@
   FEISHU_APP_ID + FEISHU_APP_SECRET + FEISHU_CHAT_ID；都没配=跳过（exit 0）。
 - 安全设置：签名校验（以 ``timestamp + "\\n" + secret`` 为密钥的 HmacSHA256，空消息，
   base64）与关键词前缀可同时生效，对应飞书机器人安全设置的同名两项。
-- 版式：Markdown → lark_md（标题转加粗、管道表转「列：值」行、列表转 •、引用去标记）；
-  卡片（interactive）优先、纯文本兜底；超长按请求体字节数自动分片。
+- 版式：Markdown → lark_md（标题转加粗、列表转 •、引用去标记）；卡片（interactive）优先、
+  纯文本兜底；超长按请求体字节数自动分片。卡片默认 JSON 2.0（``FEISHU_CARD_VERSION=2``，
+  2026-12-03 试验卡实测 Webhook 收 2.0 卡 code=0、表格渲染正常）——表格保留 md 表格语法
+  直排，超预算断表时每片重发表头；``FEISHU_CARD_VERSION=1`` 回滚旧版（表格转「列：值」行）。
 
 与参照实现的三处差异（2026-12-03 接线）：
 
@@ -39,7 +41,7 @@ import re
 import sys
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
 from typing import Any, Callable
@@ -58,6 +60,7 @@ for _stream in (sys.stdout, sys.stderr):
 FEISHU_ENV_FILES = ("feishu.env", *ENV_FILE_CANDIDATES)
 LEDGER_REL = Path(".state") / "feishu-sent.jsonl"
 DEFAULT_MAX_BYTES = 20000
+DEFAULT_CARD_VERSION = 2
 MIN_MAX_BYTES = 1000
 REQUEST_TIMEOUT = 30
 CHUNK_PAUSE_SECONDS = 1.0
@@ -113,6 +116,7 @@ class FeishuSettings:
     receive_id_type: str = "chat_id"
     domain: str = "feishu"
     max_bytes: int = DEFAULT_MAX_BYTES
+    card_version: int = DEFAULT_CARD_VERSION
     sources: tuple[str, ...] = ()
 
     @property
@@ -182,6 +186,17 @@ def load_settings(config_dir: Path | None = None) -> FeishuSettings:
         log(f"FEISHU_MAX_BYTES={raw_max!r} 不是整数，回退 {DEFAULT_MAX_BYTES}")
         max_bytes = DEFAULT_MAX_BYTES
 
+    raw_card = os.environ.get("FEISHU_CARD_VERSION", "").strip()
+    card_version = DEFAULT_CARD_VERSION
+    if raw_card:
+        try:
+            card_version = int(raw_card)
+        except ValueError:
+            card_version = -1
+        if card_version not in (1, 2):
+            log(f"FEISHU_CARD_VERSION={raw_card!r} 无效（只认 1/2），回退 {DEFAULT_CARD_VERSION}")
+            card_version = DEFAULT_CARD_VERSION
+
     receive_id_type = (_usable("FEISHU_RECEIVE_ID_TYPE") or "chat_id").lower()
     if receive_id_type not in RECEIVE_ID_TYPES:
         log(f"FEISHU_RECEIVE_ID_TYPE={receive_id_type!r} 无效，回退 chat_id")
@@ -201,6 +216,7 @@ def load_settings(config_dir: Path | None = None) -> FeishuSettings:
         receive_id_type=receive_id_type,
         domain=domain,
         max_bytes=max_bytes,
+        card_version=card_version,
         sources=tuple(sources),
     )
 
@@ -252,12 +268,33 @@ def split_table_row(line: str) -> list[str]:
     return cells
 
 
-def _flush_table(rows: list[str], out: list[str]) -> None:
+def _escape_cell(cell: str) -> str:
+    # split_table_row 已把 `\|` 还原成字面竖线，重拼 md 表格时要再转义回去
+    return cell.replace("|", "\\|")
+
+
+def _flush_table(rows: list[str], out: list[str], table_style: str = "bullets") -> None:
     if not rows:
         return
     parsed = [split_table_row(row) for row in rows if not SEPARATOR_ROW_RE.match(row)]
     if not parsed:
         out.extend(rows)
+        return
+    if table_style == "markdown":
+        # 卡片 JSON 2.0 版式：表格保留 md 表格语法直排（实测渲染为真表格）
+        width = max(len(cells) for cells in parsed)
+        header = [
+            (parsed[0][idx] if idx < len(parsed[0]) and parsed[0][idx] else f"列{idx + 1}")
+            for idx in range(width)
+        ]
+        lines = [
+            "| " + " | ".join(_escape_cell(cell) for cell in header) + " |",
+            "| " + " | ".join(["---"] * width) + " |",
+        ]
+        for cells in parsed[1:]:
+            cells = cells + [""] * (width - len(cells))
+            lines.append("| " + " | ".join(_escape_cell(cell) for cell in cells) + " |")
+        out.extend(lines)
         return
     header, body = parsed[0], parsed[1:]
     if not body:
@@ -288,8 +325,12 @@ def _convert_line(line: str) -> str:
     return line.rstrip()
 
 
-def format_feishu_markdown(content: str) -> str:
-    """通用 Markdown → 飞书 lark_md：标题转加粗、管道表转「列：值」行、列表转 •。"""
+def format_feishu_markdown(content: str, table_style: str = "bullets") -> str:
+    """通用 Markdown → 飞书 lark_md：标题转加粗、列表转 •；管道表按 table_style 处理。
+
+    ``table_style="bullets"``（卡片 v1）转「列：值」行；``"markdown"``（卡片 v2）保留
+    md 表格语法直排。
+    """
     text = strip_frontmatter(content).replace("\r\n", "\n").replace("\r", "\n")
     out: list[str] = []
     table: list[str] = []
@@ -297,7 +338,7 @@ def format_feishu_markdown(content: str) -> str:
     for raw in text.split("\n"):
         line = raw.rstrip()
         if line.lstrip().startswith("```"):
-            _flush_table(table, out)
+            _flush_table(table, out, table_style)
             table = []
             in_fence = not in_fence
             out.append(line)
@@ -308,10 +349,10 @@ def format_feishu_markdown(content: str) -> str:
         if line.strip().startswith("|"):
             table.append(line)
             continue
-        _flush_table(table, out)
+        _flush_table(table, out, table_style)
         table = []
         out.append(_convert_line(line))
-    _flush_table(table, out)
+    _flush_table(table, out, table_style)
 
     collapsed: list[str] = []
     prev_blank = False
@@ -345,6 +386,41 @@ def derive_title(text: str, path: Path) -> str:
 
 def _is_heading_like(paragraph: str) -> bool:
     return bool(BOLD_LINE_RE.match(paragraph.strip()))
+
+
+def is_table_block(paragraph: str) -> bool:
+    """md 表格块：首行以竖线开头、第二行是分隔行（v2 版式保留的表格形态）。"""
+    lines = paragraph.split("\n")
+    return len(lines) >= 2 and lines[0].lstrip().startswith("|") and bool(
+        SEPARATOR_ROW_RE.match(lines[1])
+    )
+
+
+def _split_table_rows(block: str, fits: Callable[[str], bool]) -> list[str]:
+    """超预算表格按数据行切，每片重发表头+分隔行——单片仍是完整可渲染的表格。"""
+    lines = block.split("\n")
+    head, data = lines[:2], lines[2:]
+    pieces: list[str] = []
+    current = list(head)
+    for row in data:
+        if fits("\n".join(current + [row])):
+            current.append(row)
+            continue
+        if len(current) > len(head):
+            pieces.append("\n".join(current))
+            current = list(head)
+        while row and not fits("\n".join(current + [row])):
+            if len(current) > len(head):
+                pieces.append("\n".join(current))
+                current = list(head)
+            piece, row = _hard_split_line(row, lambda s: fits("\n".join(current + [s])))
+            pieces.append("\n".join(current + [piece]))
+            current = list(head)
+        if row:
+            current.append(row)
+    if len(current) > len(head):
+        pieces.append("\n".join(current))
+    return pieces
 
 
 def _split_paragraphs(text: str) -> list[str]:
@@ -398,7 +474,8 @@ def _split_oversized(text: str, fits: Callable[[str], bool]) -> list[str]:
 
 
 def chunk_text(text: str, fits: Callable[[str], bool]) -> list[str]:
-    """贪心分块：段落装得下就装；段落单独超预算时降级按行、再按字符硬切。
+    """贪心分块：段落装得下就装；段落单独超预算时降级——表格按数据行切（每片重发表头）、
+    其余按行、再按字符硬切。
 
     ``fits(chunk)`` 由调用方按「加上包装后的实际请求体字节数 ≤ 上限」判定。
     断点优先落在段落边界，片尾不留孤立小标题（随下片走）。
@@ -417,8 +494,20 @@ def chunk_text(text: str, fits: Callable[[str], bool]) -> list[str]:
         if fits("\n\n".join(current + [paragraph])):
             current.append(paragraph)
             continue
-        # 这一段单独都超预算：连同挪来的小标题一起按行硬分
-        pieces = _split_oversized("\n\n".join(current + [paragraph]), fits)
+        # 这一段单独都超预算：表格按数据行切（每片重发表头），其余连同挪来的小标题按行硬分
+        if is_table_block(paragraph):
+            # 探针带上片首小标题：标题只会粘到首片，但每片都按最宽形态预留，保证不超限
+            def table_fits(piece: str) -> bool:
+                return fits("\n\n".join(current + [piece]))
+
+            pieces = _split_table_rows(paragraph, table_fits)
+            if len(pieces) <= 1 and (not pieces or pieces[0] == paragraph):
+                # 表头都装不下等极端形态：退回行/字符硬切（表格形态舍弃，内容不丢）
+                pieces = _split_oversized(paragraph, table_fits)
+            elif current:
+                pieces[0] = "\n\n".join(current + [pieces[0]])
+        else:
+            pieces = _split_oversized("\n\n".join(current + [paragraph]), fits)
         chunks.extend(pieces[:-1])
         current = [pieces[-1]]
     if current:
@@ -442,14 +531,23 @@ def build_sign_fields(secret: str, *, now: float | None = None) -> dict[str, str
     return {"timestamp": timestamp, "sign": base64.b64encode(digest.digest()).decode("ascii")}
 
 
-def build_card(title: str, body: str) -> dict[str, Any]:
+def build_card(title: str, body: str, card_version: int = DEFAULT_CARD_VERSION) -> dict[str, Any]:
+    """卡片 JSON：v2（默认）走 schema 2.0（markdown 元素，表格直排）；v1 为旧版 div+lark_md。"""
+    header = {
+        "title": {"tag": "plain_text", "content": title},
+        "subtitle": {"tag": "plain_text", "content": CARD_SUBTITLE},
+        "template": "blue",
+    }
+    if card_version >= 2:
+        return {
+            "schema": "2.0",
+            "config": {"update_multi": True},
+            "header": header,
+            "body": {"direction": "vertical", "elements": [{"tag": "markdown", "content": body}]},
+        }
     return {
         "config": {"wide_screen_mode": True},
-        "header": {
-            "title": {"tag": "plain_text", "content": title},
-            "subtitle": {"tag": "plain_text", "content": CARD_SUBTITLE},
-            "template": "blue",
-        },
+        "header": header,
         "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": body}}],
     }
 
@@ -521,7 +619,8 @@ class WebhookSender(Sender):
     def _payload(self, title: str, body: str, *, card: bool) -> dict[str, Any]:
         if card:
             payload: dict[str, Any] = {
-                "msg_type": "interactive", "card": build_card(title, body),
+                "msg_type": "interactive",
+                "card": build_card(title, body, self.settings.card_version),
             }
         else:
             payload = {"msg_type": "text", "content": {"text": body}}
@@ -584,7 +683,7 @@ class AppBotSender(Sender):
 
     def body_bytes(self, title: str, body: str) -> int:
         payload = self._request_payload(
-            "interactive", _dumps(build_card(title, body)), "0" * 32,
+            "interactive", _dumps(build_card(title, body, self.settings.card_version)), "0" * 32,
         )
         return _nbytes(_dumps(payload))
 
@@ -610,7 +709,10 @@ class AppBotSender(Sender):
             return False, f"{type(exc).__name__}: {exc}"
         # 同一片的卡片与文本兜底共用 uuid：卡片其实已送达只是回包丢失时，兜底会被飞书按 uuid 去重
         send_uuid = uuid.uuid4().hex
-        ok, detail = self._post(token, "interactive", _dumps(build_card(title, body)), send_uuid)
+        ok, detail = self._post(
+            token, "interactive", _dumps(build_card(title, body, self.settings.card_version)),
+            send_uuid,
+        )
         if ok:
             return True, "card"
         ok_text, detail_text = self._post(
@@ -714,7 +816,8 @@ def push_report(
     sleep: Callable[[float], None] = time.sleep,
     report: str = "",
 ) -> dict[str, Any]:
-    formatted = format_feishu_markdown(report_text)
+    table_style = "markdown" if settings.card_version >= 2 else "bullets"
+    formatted = format_feishu_markdown(report_text, table_style=table_style)
     if not formatted:
         raise ValueError("报告去版式后内容为空")
     sender = make_sender(settings, title, max_bytes)
@@ -724,6 +827,7 @@ def push_report(
     result: dict[str, Any] = {
         "ok": True, "skipped": False, "reason": "", "mode": sender.mode,
         "title": title, "chunks": total, "sent": 0, "resumed_from": 0, "detail": "",
+        "card_version": settings.card_version,
         "via": [] if not dry_run else None,
     }
     start = 0
@@ -814,6 +918,8 @@ def run_check(settings: FeishuSettings) -> int:
               "到 config/feishu.env 并填写")
         return 1
     print(f"  [OK] 单片上限：{settings.max_bytes} 字节（按请求体计，超长自动分片）")
+    version_note = "JSON 2.0，表格直排" if settings.card_version >= 2 else "旧版 v1，表格转「列：值」行"
+    print(f"  [OK] 卡片版式：v{settings.card_version}（{version_note}）")
     return 0
 
 
@@ -827,6 +933,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="只做版式转换与分片，不发送")
     parser.add_argument("--force", action="store_true", help="忽略发送账本，整单重发")
     parser.add_argument("--max-bytes", type=int, help="覆盖单片请求体上限（字节）")
+    parser.add_argument(
+        "--card-version", type=int, choices=(1, 2),
+        help="覆盖卡片版式（缺省取 FEISHU_CARD_VERSION，默认 2=JSON 2.0 表格直排）",
+    )
     parser.add_argument(
         "--ledger", help="发送账本路径（缺省 <workspace>/data/.state/feishu-sent.jsonl）",
     )
@@ -846,6 +956,8 @@ def resolve_ledger_path(arg: str | None) -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = load_settings()
+    if args.card_version:
+        settings = replace(settings, card_version=args.card_version)
     if args.check:
         return run_check(settings)
     if not args.file:
