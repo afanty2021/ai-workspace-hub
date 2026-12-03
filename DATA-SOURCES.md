@@ -94,6 +94,7 @@ EODHD 在 Hub 中走免费档可用的 EOD 历史接口，取最近两个交易�
 
 - 行情：`config/daily-watchlist.env`
 - LLM：`config/pod2wiki.env`
+- 飞书推送（日报通知渠道，非数据源）：`config/feishu.env`——`FEISHU_WEBHOOK_URL` 或 App Bot 三元组，示例与接法见 `tools/daily-watch/README.md`「飞书推送」节
 - 不要把真实 key 写进 README、AGENTS、聊天截图或 Git 仓库。
 - `config/*.env` 已被 `.gitignore` 排除，但仍建议在提交前运行 `git status` 检查。
 

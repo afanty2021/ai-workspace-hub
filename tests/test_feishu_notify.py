@@ -1,0 +1,684 @@
+"""feishu_notify 单测（2026-12-03 飞书推送接线）：全封闭不联网。
+
+真实 HTTP 路径走本机回环 mock server（Webhook 与 App Bot 两条链都按线上同款
+`requests.post` 发请求），不 mock requests 本身。覆盖：
+
+- lark_md 版式转换：标题/管道表（含转义竖线、短行补齐、仅表头）/列表/引用/围栏/frontmatter；
+- 按请求体字节分片：段落优先、片尾不留孤立小标题、单行硬切不切坏多字节字符、内容零丢失；
+- 签名金标准（openssl 独立算出的向量，非与实现同构互证）与关键词前缀；
+- Webhook：卡片优先文本兜底、限流重试一次、非 JSON/HTTP 5xx/连接拒绝；
+- App Bot：tenant_access_token → im/v1/messages、Bearer、uuid 幂等键、重试与兜底；
+- 配置：文件优先级、环境变量最高、占位值忽略、旧键名别名、App Bot 凭据不全；
+- 发送账本：整单去重、--force 重发、分片半途失败断点续推、内容变化即新单；
+- CLI：--check / --dry-run / 退出码（0 已推或跳过、1 失败、2 用法错误）。
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import _test_paths  # noqa: F401  （tools/daily-watch/scripts 上 sys.path）
+import feishu_notify as fn
+
+# openssl 独立计算：printf '' | openssl dgst -sha256 -hmac $'1700000000\nsecret123' -binary | base64
+GOLDEN_SIGN = "/qnGl0ezH88t9JGJ/HtmF1mRPPq+U3DcSYxJ7gTFN08="
+GOLDEN_TS = 1700000000
+GOLDEN_SECRET = "secret123"
+
+
+def _squash(text: str) -> str:
+    """去全部空白后的字符序列——中文无空格分词，按 token 比对会误判。"""
+    return re.sub(r"\s+", "", text)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:  # noqa: N802 （http.server 约定命名）
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length)
+        server: _MockFeishu = self.server  # type: ignore[assignment]
+        server.requests.append({
+            "path": self.path,
+            "auth": self.headers.get("Authorization"),
+            "ctype": self.headers.get("Content-Type"),
+            "raw": raw,
+            "body": json.loads(raw.decode("utf-8")),
+        })
+        if self.path == "/open-apis/auth/v3/tenant_access_token/internal":
+            body = server.requests[-1]["body"]
+            ok = body.get("app_id") == "cli_ok" and body.get("app_secret") == "sec_ok" \
+                and not server.token_fail
+            payload = ({"code": 0, "msg": "ok", "tenant_access_token": "t-test-token", "expire": 7200}
+                       if ok else {"code": 10003, "msg": "app secret invalid"})
+            self._send_json(200, payload)
+            return
+        script = server.responses.pop(0) if server.responses else {"status": 200, "json": {"code": 0}}
+        if "raw" in script:
+            data = script["raw"].encode("utf-8")
+            self.send_response(script.get("status", 200))
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        self._send_json(script.get("status", 200), script["json"])
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        data = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args: Any) -> None:  # 静默访问日志
+        return
+
+
+class _MockFeishu(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.requests: list[dict[str, Any]] = []
+        self.responses: list[dict[str, Any]] = []
+        self.token_fail = False
+        self._thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+    def close(self) -> None:
+        self.shutdown()
+        self.server_close()
+        self._thread.join(timeout=5)
+
+
+class _ServerCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = _MockFeishu()
+        self.addCleanup(self.server.close)
+        # 重试/分片间隔退避全部免等待
+        patcher = patch.object(fn.time, "sleep", lambda _s: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def webhook(self, **kwargs: Any) -> fn.FeishuSettings:
+        return fn.FeishuSettings(webhook_url=f"{self.server.base}/open-apis/bot/v2/hook/test", **kwargs)
+
+    def appbot(self, **kwargs: Any) -> fn.FeishuSettings:
+        return fn.FeishuSettings(
+            app_id="cli_ok", app_secret="sec_ok", chat_id="ou_me", receive_id_type="open_id", **kwargs
+        )
+
+    def push(self, settings: fn.FeishuSettings, text: str, **kwargs: Any) -> dict[str, Any]:
+        kwargs.setdefault("ledger", self.tmp / "ledger.jsonl")
+        kwargs.setdefault("sleep", lambda _s: None)
+        kwargs.setdefault("title", "T")
+        return fn.push_report(settings, text, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# 版式
+# ---------------------------------------------------------------------------
+
+
+class FormatTests(unittest.TestCase):
+    def test_headings_quotes_rules_bullets(self) -> None:
+        src = (
+            "# 一级\n\n## 二级 ###\n\n> 引用一行\n>>   \n\n---\n\n- 甲\n  - 乙\n1. 丙\n\n正文\r\n"
+        )
+        out = fn.format_feishu_markdown(src)
+        self.assertEqual(
+            out,
+            "**一级**\n\n**二级**\n\n引用一行\n\n────────\n\n• 甲\n  • 乙\n1. 丙\n\n正文",
+        )
+
+    def test_table_to_key_value_rows(self) -> None:
+        src = (
+            "| 代码 | 名称 | 备注 |\n"
+            "|:-----|:----:|-----:|\n"
+            "| 600519 | 贵州茅台 | `a\\|b` |\n"
+            "| 000001 | 平安银行 |\n"
+            "| 300750 | 宁德时代 | x | 多出一格 |\n"
+        )
+        out = fn.format_feishu_markdown(src)
+        self.assertEqual(
+            out,
+            "• 代码：600519 | 名称：贵州茅台 | 备注：`a|b`\n"
+            "• 代码：000001 | 名称：平安银行 | 备注：\n"
+            "• 代码：300750 | 名称：宁德时代 | 备注：x | 列4：多出一格",
+        )
+
+    def test_header_only_table_and_table_after_blank_line(self) -> None:
+        self.assertEqual(fn.format_feishu_markdown("| 甲 | 乙 |\n|---|---|\n"), "• 甲 | 乙")
+        self.assertEqual(
+            fn.format_feishu_markdown("段落\n\n| 甲 |\n|---|\n| 1 |\n\n尾声"),
+            "段落\n\n• 甲：1\n\n尾声",
+        )
+
+    def test_fenced_code_block_untouched(self) -> None:
+        src = "```\n# 不是标题\n| 不是 | 表格 |\n```\n\n# 是标题"
+        self.assertEqual(fn.format_feishu_markdown(src), "```\n# 不是标题\n| 不是 | 表格 |\n```\n\n**是标题**")
+
+    def test_frontmatter_stripped_and_blank_lines_collapsed(self) -> None:
+        src = "---\ntitle: x\n---\n\n\n\n# 标题\n\n\n正文\n"
+        self.assertEqual(fn.format_feishu_markdown(src), "**标题**\n\n正文")
+
+    def test_split_table_row_trailing_escaped_pipe(self) -> None:
+        self.assertEqual(fn.split_table_row("| a | b\\| |"), ["a", "b|"])
+        self.assertEqual(fn.split_table_row("a|b"), ["a", "b"])
+
+    def test_derive_title(self) -> None:
+        text = "```\n# 代码里的\n```\n\n# 真标题  \n正文"
+        self.assertEqual(fn.derive_title(text, Path("x/2026-12-03-premarket.md")), "真标题")
+        self.assertEqual(fn.derive_title("无标题", Path("x/stem.md")), "stem")
+
+
+# ---------------------------------------------------------------------------
+# 分片
+# ---------------------------------------------------------------------------
+
+
+def _fits(limit: int):
+    return lambda chunk: len(chunk.encode("utf-8")) <= limit
+
+
+class ChunkTests(unittest.TestCase):
+    def test_small_text_single_chunk(self) -> None:
+        self.assertEqual(fn.chunk_text("短文本\n\n第二段", _fits(100)), ["短文本\n\n第二段"])
+
+    def test_breaks_at_paragraph_boundary_and_keeps_every_token(self) -> None:
+        paras = [f"段落{i}：" + "字" * 40 for i in range(12)]
+        text = "\n\n".join(paras)
+        chunks = fn.chunk_text(text, _fits(200))
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-8")), 200)
+            self.assertTrue(chunk.startswith("段落"), chunk[:20])  # 断点落在段落边界
+        self.assertEqual(_squash("".join(chunks)), _squash(text))
+
+    def test_heading_not_orphaned_at_chunk_tail(self) -> None:
+        text = "开头" + "甲" * 60 + "\n\n**小标题**\n\n" + "乙" * 400
+        chunks = fn.chunk_text(text, _fits(100))
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertFalse(chunk.rstrip().endswith("**小标题**"), chunk[-30:])
+        holders = [c for c in chunks if "**小标题**" in c]
+        self.assertEqual(len(holders), 1)
+        self.assertTrue(holders[0].startswith("**小标题**"), holders[0][:40])
+        self.assertEqual(_squash("".join(chunks)), _squash(text))
+
+    def test_oversized_paragraph_split_by_line(self) -> None:
+        lines = [f"行{i:02d}" + "数" * 30 for i in range(20)]
+        chunks = fn.chunk_text("\n".join(lines), _fits(100))
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual([c for c in chunks], ["\n".join(c.split("\n")) for c in chunks])
+        self.assertEqual(_squash("".join(chunks)), _squash("".join(lines)))
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-8")), 100)
+
+    def test_oversized_line_hard_split_never_breaks_multibyte_char(self) -> None:
+        line = "漢字ETF📈" * 200
+        chunks = fn.chunk_text(line, _fits(37))
+        self.assertGreater(len(chunks), 10)
+        self.assertEqual("".join(chunks), line)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-8")), 37)
+            self.assertNotIn("\ufffd", chunk)
+
+    def test_budget_too_small_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            fn.chunk_text("中文", lambda _c: False)
+
+    def test_webhook_chunks_respect_real_request_body_limit(self) -> None:
+        settings = fn.FeishuSettings(webhook_url="https://example.invalid/hook", webhook_keyword="关键词",
+                                     webhook_secret="s")
+        text = "# 标题\n\n" + "\n\n".join(
+            f"| a{i} | b{i} | {i} | {i} | {i} |\n|---|---|---|---|---|" for i in range(600)
+        )
+        sender = fn.make_sender(settings, "标题" * 20)
+        chunks = fn.chunk_text(fn.format_feishu_markdown(text), sender.fits)
+        self.assertGreater(len(chunks), 1)
+        for index, chunk in enumerate(chunks):
+            total = len(chunks)
+            body = chunk + (fn.page_marker(index + 1, total) if total > 1 else "")
+            self.assertLessEqual(sender.measure(f"{'标题' * 20}（{index + 1}/{total}）", body), 20000)
+
+
+# ---------------------------------------------------------------------------
+# 签名 / 关键词
+# ---------------------------------------------------------------------------
+
+
+class SignTests(unittest.TestCase):
+    def test_golden_vector_from_openssl(self) -> None:
+        self.assertEqual(
+            fn.build_sign_fields(GOLDEN_SECRET, now=GOLDEN_TS),
+            {"timestamp": str(GOLDEN_TS), "sign": GOLDEN_SIGN},
+        )
+
+    def test_timestamp_changes_with_clock(self) -> None:
+        first = fn.build_sign_fields("s", now=1000)
+        second = fn.build_sign_fields("s", now=1060)
+        self.assertNotEqual(first["sign"], second["sign"])
+        self.assertEqual(first["timestamp"], "1000")
+
+
+# ---------------------------------------------------------------------------
+# Webhook 链
+# ---------------------------------------------------------------------------
+
+
+class WebhookSendTests(_ServerCase):
+    def _lark_md(self, request: dict[str, Any]) -> str:
+        return request["body"]["card"]["elements"][0]["text"]["content"]
+
+    def test_card_success_utf8_body_no_security_fields(self) -> None:
+        settings = self.webhook()
+        result = self.push(settings, "# 晨报\n\n- 中文内容📈", title="晨报")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["via"], ["card"])
+        self.assertEqual(result["title"], "晨报")
+        (request,) = self.server.requests
+        body = request["body"]
+        self.assertEqual(body["msg_type"], "interactive")
+        self.assertEqual(body["card"]["header"]["title"]["content"], "晨报")
+        self.assertEqual(self._lark_md(request), "**晨报**\n\n• 中文内容📈")
+        self.assertNotIn("sign", body)
+        self.assertNotIn("timestamp", body)
+        # ensure_ascii=False：中文按 UTF-8 原样上线，字节数与本地计量一致
+        self.assertIn("中文内容📈".encode("utf-8"), request["raw"])
+        self.assertEqual(len(request["raw"]), result["bytes"][0])
+        self.assertTrue((request["ctype"] or "").startswith("application/json"))
+
+    def test_signature_fields_valid(self) -> None:
+        self.push(self.webhook(webhook_secret=GOLDEN_SECRET), "正文")
+        body = self.server.requests[0]["body"]
+        expected = base64.b64encode(hmac.new(
+            f"{body['timestamp']}\n{GOLDEN_SECRET}".encode(), digestmod=hashlib.sha256,
+        ).digest()).decode()
+        self.assertEqual(body["sign"], expected)
+        self.assertEqual(len(body["timestamp"]), 10)
+
+    def test_keyword_prefixed_on_card_and_fallback_text(self) -> None:
+        self.server.responses = [{"json": {"code": 19024, "msg": "Key Words Not Found"}}]
+        result = self.push(self.webhook(webhook_keyword="股票"), "正文")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["via"][0].startswith("text-fallback"))
+        self.assertEqual(self._lark_md(self.server.requests[0]), "股票\n正文")
+        fallback = self.server.requests[1]["body"]
+        self.assertEqual(fallback["msg_type"], "text")
+        self.assertEqual(fallback["content"]["text"], "股票\n正文")
+
+    def test_both_card_and_text_fail_reports_first_error_code(self) -> None:
+        self.server.responses = [
+            {"json": {"code": 19021, "msg": "sign match fail"}},
+            {"json": {"code": 19021, "msg": "sign match fail"}},
+        ]
+        result = self.push(self.webhook(), "正文")
+        self.assertFalse(result["ok"])
+        self.assertIn("code=19021", result["detail"])
+        self.assertIn("FEISHU_WEBHOOK_SECRET", result["detail"])
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_http_500_and_non_json(self) -> None:
+        for script in ({"status": 500, "json": {}}, {"status": 200, "raw": "<html>oops</html>"}):
+            with self.subTest(script=script):
+                self.server.requests.clear()
+                self.server.responses = [script, script]
+                result = self.push(self.webhook(), "正文")
+                self.assertFalse(result["ok"])
+                self.assertEqual(len(self.server.requests), 2)
+
+    def test_rate_limit_retried_once_then_success(self) -> None:
+        self.server.responses = [{"json": {"code": 11232, "msg": "too many request"}},
+                                 {"json": {"code": 0, "msg": "success"}}]
+        result = self.push(self.webhook(), "正文")
+        self.assertTrue(result["ok"])
+        # 必须是卡片重试后成功：若限流不重试，卡片失败→文本兜底会吃到同一个成功响应而假绿
+        self.assertEqual(result["via"], ["card"])
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_rate_limit_twice_falls_back_to_text(self) -> None:
+        self.server.responses = [{"json": {"code": 11232}}, {"json": {"code": 11232}}]
+        result = self.push(self.webhook(), "正文")
+        self.assertTrue(result["ok"])
+        self.assertEqual([r["body"]["msg_type"] for r in self.server.requests],
+                         ["interactive", "interactive", "text"])
+
+    def test_connection_refused_is_failure_not_exception(self) -> None:
+        dead = _MockFeishu()
+        url = f"{dead.base}/hook"
+        dead.close()
+        result = self.push(fn.FeishuSettings(webhook_url=url), "正文")
+        self.assertFalse(result["ok"])
+        self.assertIn("网络异常", result["detail"])
+
+    def test_multi_chunk_titles_markers_and_pause(self) -> None:
+        pauses: list[float] = []
+        text = "\n\n".join(f"段{i}" + "字" * 60 for i in range(30))
+        result = self.push(self.webhook(), text, max_bytes=2000, sleep=pauses.append)
+        self.assertGreater(result["chunks"], 1)
+        self.assertEqual(result["sent"], result["chunks"])
+        self.assertEqual(pauses, [fn.CHUNK_PAUSE_SECONDS] * (result["chunks"] - 1))
+        total = result["chunks"]
+        for index, request in enumerate(self.server.requests):
+            title = request["body"]["card"]["header"]["title"]["content"]
+            self.assertEqual(title, f"T（{index + 1}/{total}）")
+            self.assertIn(f"📄 {index + 1}/{total}", self._lark_md(request))
+        self.assertLessEqual(max(result["bytes"]), 2000)
+
+    def test_plain_http_non_loopback_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            fn.make_sender(fn.FeishuSettings(webhook_url="http://example.com/hook"), "T")
+        self.assertIsNone(fn.validate_webhook_url("https://open.feishu.cn/open-apis/bot/v2/hook/x"))
+        self.assertIsNone(fn.validate_webhook_url("http://[::1]:8080/hook"))
+        self.assertIsNotNone(fn.validate_webhook_url("open.feishu.cn/x"))
+
+
+# ---------------------------------------------------------------------------
+# App Bot 链
+# ---------------------------------------------------------------------------
+
+
+class AppBotSendTests(_ServerCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = patch.object(fn, "BASE_URLS", {"feishu": self.server.base, "lark": self.server.base})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_token_then_message_with_bearer_and_uuid(self) -> None:
+        settings = self.appbot()
+        result = self.push(settings, "# 晨报\n\n正文", title="晨报")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["mode"], "app_bot")
+        token_req, msg_req = self.server.requests
+        self.assertEqual(token_req["body"], {"app_id": "cli_ok", "app_secret": "sec_ok"})
+        self.assertEqual(
+            msg_req["path"], "/open-apis/im/v1/messages?receive_id_type=open_id")
+        self.assertEqual(msg_req["auth"], "Bearer t-test-token")
+        self.assertEqual(msg_req["body"]["receive_id"], "ou_me")
+        self.assertEqual(msg_req["body"]["msg_type"], "interactive")
+        self.assertEqual(len(msg_req["body"]["uuid"]), 32)
+        card = json.loads(msg_req["body"]["content"])
+        self.assertEqual(card["header"]["title"]["content"], "晨报")
+
+    def test_card_failure_falls_back_to_text_with_same_uuid(self) -> None:
+        # 卡片先重试满 APP_SEND_RETRIES 次，再降级文本
+        self.server.responses = (
+            [{"json": {"code": 230001, "msg": "card invalid"}}] * fn.APP_SEND_RETRIES
+            + [{"json": {"code": 0, "msg": "success"}}]
+        )
+        result = self.push(self.appbot(), "正文")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["via"][0].startswith("text-fallback"))
+        card_req = self.server.requests[1]
+        text_req = self.server.requests[1 + fn.APP_SEND_RETRIES]
+        self.assertEqual(len(self.server.requests), 2 + fn.APP_SEND_RETRIES)
+        self.assertEqual(card_req["body"]["uuid"], text_req["body"]["uuid"])
+        self.assertEqual(text_req["body"]["msg_type"], "text")
+        self.assertEqual(json.loads(text_req["body"]["content"]), {"text": "正文"})
+
+    def test_retries_three_times_each_then_fails(self) -> None:
+        self.server.responses = [{"json": {"code": 99991, "msg": "err"}}] * 6
+        result = self.push(self.appbot(), "正文")
+        self.assertFalse(result["ok"])
+        self.assertIn("code=99991", result["detail"])
+        self.assertEqual(len(self.server.requests), 1 + fn.APP_SEND_RETRIES * 2)
+
+    def test_token_failure_no_message_attempt(self) -> None:
+        self.server.token_fail = True
+        result = self.push(self.appbot(), "正文")
+        self.assertFalse(result["ok"])
+        self.assertIn("tenant_access_token", result["detail"])
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_keyword_prefix_applied(self) -> None:
+        self.push(self.appbot(webhook_keyword="股票"), "正文")
+        content = json.loads(self.server.requests[1]["body"]["content"])
+        self.assertEqual(content["elements"][0]["text"]["content"], "股票\n正文")
+
+
+# ---------------------------------------------------------------------------
+# 配置
+# ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _clean_env():
+    with patch.dict(os.environ, {}, clear=True):
+        yield
+
+
+class SettingsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.config = Path(tmp.name)
+        ctx = _clean_env()
+        ctx.__enter__()
+        self.addCleanup(ctx.__exit__, None, None, None)
+
+    def _write(self, name: str, body: str) -> None:
+        (self.config / name).write_text(body, encoding="utf-8")
+
+    def test_unconfigured(self) -> None:
+        settings = fn.load_settings(self.config)
+        self.assertEqual(settings.mode, "")
+        self.assertFalse(settings.app_bot_partial)
+        self.assertEqual(settings.max_bytes, fn.DEFAULT_MAX_BYTES)
+
+    def test_file_priority_env_wins_placeholders_ignored(self) -> None:
+        self._write("daily-watchlist.env", "FEISHU_WEBHOOK_URL=https://a.invalid/hook\nTUSHARE_TOKEN=t\n")
+        self._write("feishu.env", "FEISHU_WEBHOOK_URL=https://b.invalid/hook\nFMP_API_KEY=your_fmp_api_key\n")
+        self.assertEqual(fn.load_settings(self.config).webhook_url, "https://b.invalid/hook")
+        with _clean_env():  # 清场后 feishu.env 不含该键 → 轮到 daily-watchlist.env 补位
+            self._write("feishu.env", "FMP_API_KEY=your_fmp_api_key\n")
+            self.assertEqual(fn.load_settings(self.config).webhook_url, "https://a.invalid/hook")
+        with patch.dict(os.environ, {"FEISHU_WEBHOOK_URL": "https://c.invalid/hook"}, clear=True):
+            self.assertEqual(fn.load_settings(self.config).webhook_url, "https://c.invalid/hook")
+
+    def test_legacy_aliases_and_priority_over_webhook(self) -> None:
+        self._write("feishu.env", "\n".join([
+            "FEISHU_WEBHOOK_URL=https://a.invalid/hook",
+            "FEISHU_SECRET=old-secret",
+            "FEISHU_KEYWORDS='股票'",
+            "FEISHU_APP_ID=cli_x",
+            "FEISHU_APP_SECRET=s",
+            'FEISHU_CHAT_ID="oc_1"',
+            "FEISHU_MAX_BYTES=5000",
+        ]))
+        settings = fn.load_settings(self.config)
+        self.assertEqual(settings.mode, "webhook")
+        self.assertEqual(settings.webhook_secret, "old-secret")
+        self.assertEqual(settings.webhook_keyword, "股票")
+        self.assertEqual(settings.max_bytes, 5000)
+        self.assertEqual(fn.load_settings(self.config).sources, ("config/feishu.env",))
+
+    def test_app_bot_mode_and_partial_triad(self) -> None:
+        self._write("feishu.env", "FEISHU_APP_ID=cli_x\nFEISHU_APP_SECRET=s\nFEISHU_CHAT_ID=oc_1\n"
+                                  "FEISHU_RECEIVE_ID_TYPE=OPEN_ID\n")
+        settings = fn.load_settings(self.config)
+        self.assertEqual(settings.mode, "app_bot")
+        self.assertEqual(settings.receive_id_type, "open_id")
+        self._write("feishu.env", "FEISHU_APP_ID=cli_x\nFEISHU_APP_SECRET=s\n")
+        with _clean_env():  # 文件值会进 os.environ，二次加载前清场
+            partial = fn.load_settings(self.config)
+        self.assertEqual(partial.mode, "")
+        self.assertTrue(partial.app_bot_partial)
+
+    def test_invalid_values_fall_back(self) -> None:
+        os.environ.update({"FEISHU_APP_ID": "a", "FEISHU_APP_SECRET": "b", "FEISHU_CHAT_ID": "c",
+                           "FEISHU_RECEIVE_ID_TYPE": "bogus", "FEISHU_DOMAIN": "mars",
+                           "FEISHU_MAX_BYTES": "abc"})
+        settings = fn.load_settings(self.config)
+        self.assertEqual(settings.receive_id_type, "chat_id")
+        self.assertEqual(settings.domain, "feishu")
+        self.assertEqual(settings.max_bytes, fn.DEFAULT_MAX_BYTES)
+
+    def test_simple_parser_without_dotenv(self) -> None:
+        self._write("feishu.env", "# 注释\nFEISHU_WEBHOOK_URL = 'https://q.invalid/hook' \nBAD LINE\n")
+        with patch.dict("sys.modules", {"dotenv": None}):
+            settings = fn.load_settings(self.config)
+        self.assertEqual(settings.webhook_url, "https://q.invalid/hook")
+
+
+# ---------------------------------------------------------------------------
+# 发送账本
+# ---------------------------------------------------------------------------
+
+
+class LedgerTests(_ServerCase):
+    LONG = "\n\n".join(f"段{i}" + "字" * 60 for i in range(30))
+
+    def test_same_content_skipped_without_network(self) -> None:
+        settings = self.webhook()
+        first = self.push(settings, "# 晨报\n\n正文")
+        second = self.push(settings, "# 晨报\n\n正文")
+        self.assertTrue(first["ok"])
+        self.assertTrue(second["skipped"])
+        self.assertEqual(second["reason"], "already_sent")
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_force_resends_and_changed_content_is_new(self) -> None:
+        settings = self.webhook()
+        self.push(settings, "# 晨报\n\n正文")
+        self.push(settings, "# 晨报\n\n正文", force=True)
+        self.assertEqual(len(self.server.requests), 2)
+        third = self.push(settings, "# 晨报\n\n正文已修订")
+        self.assertFalse(third["skipped"])
+        self.assertEqual(len(self.server.requests), 3)
+
+    def test_partial_failure_then_resume_from_breakpoint(self) -> None:
+        self.server.responses = [{"json": {"code": 0}}] + [{"json": {"code": 99999, "msg": "boom"}}] * 2
+        first = self.push(self.webhook(), self.LONG, max_bytes=2000)
+        self.assertFalse(first["ok"])
+        self.assertGreater(first["chunks"], 2)
+        self.assertEqual(first["sent"], 1)
+        self.assertEqual(len(self.server.requests), 3)  # 片1 卡片 + 片2 卡片失败 + 片2 文本失败
+        entries = [json.loads(line) for line in (self.tmp / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual([(e["status"], e["done"]) for e in entries], [("partial", 1), ("partial", 1)])
+        self.assertEqual(entries[-1]["report"], "")
+
+        # 重跑：只补发片 2..N，不重发片 1
+        second = self.push(self.webhook(), self.LONG, max_bytes=2000)
+        self.assertTrue(second["ok"])
+        self.assertEqual(second["resumed_from"], 1)
+        self.assertEqual(second["sent"], second["chunks"] - 1)
+        titles = [r["body"]["card"]["header"]["title"]["content"] for r in self.server.requests[3:]]
+        self.assertEqual(titles, [f"T（{i}/{second['chunks']}）" for i in range(2, second["chunks"] + 1)])
+        last = json.loads((self.tmp / "ledger.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((last["status"], last["done"]), ("ok", second["chunks"]))
+
+    def test_no_ledger_means_no_dedupe(self) -> None:
+        settings = self.webhook()
+        self.push(settings, "正文", ledger=None)
+        self.push(settings, "正文", ledger=None)
+        self.assertEqual(len(self.server.requests), 2)
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+class CliTests(_ServerCase):
+    def _run(self, argv: list[str], settings: fn.FeishuSettings) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(fn, "load_settings", lambda: settings), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = fn.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def _report(self, body: str = "# 晨报\n\n正文") -> Path:
+        path = self.tmp / "2026-12-03-premarket.md"
+        path.write_text(body, encoding="utf-8")
+        return path
+
+    def test_check_unconfigured_exit_1_no_network(self) -> None:
+        code, out, _ = self._run(["--check"], fn.FeishuSettings())
+        self.assertEqual(code, 1)
+        self.assertIn("[FAIL] 未配置", out)
+        self.assertEqual(self.server.requests, [])
+
+    def test_check_webhook_reports_security_fields(self) -> None:
+        code, out, _ = self._run(["--check"], self.webhook(webhook_keyword="股票"))
+        self.assertEqual(code, 0)
+        self.assertIn("Webhook", out)
+        self.assertIn("关键词：股票", out)
+        self.assertIn("签名校验：未配置", out)
+        self.assertEqual(self.server.requests, [])
+
+    def test_missing_file_exit_2(self) -> None:
+        code, _, err = self._run(["--file", str(self.tmp / "nope.md")], self.webhook())
+        self.assertEqual(code, 2)
+        self.assertIn("文件不存在", err)
+        self.assertEqual(self.server.requests, [])
+
+    def test_unconfigured_push_skips_exit_0(self) -> None:
+        code, out, err = self._run(["--file", str(self._report()), "--ledger", str(self.tmp / "l.jsonl")],
+                                   fn.FeishuSettings())
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["reason"], "not_configured")
+        self.assertIn("跳过", err)
+        self.assertEqual(self.server.requests, [])
+
+    def test_partial_app_bot_is_failure_exit_1(self) -> None:
+        settings = fn.FeishuSettings(app_id="cli_x", app_secret="s")
+        code, out, err = self._run(["--file", str(self._report()), "--ledger", str(self.tmp / "l.jsonl")], settings)
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["reason"], "app_bot_partial")
+        self.assertIn("FEISHU_CHAT_ID", err)
+
+    def test_dry_run_no_network(self) -> None:
+        argv = ["--file", str(self._report()), "--dry-run", "--ledger", str(self.tmp / "l.jsonl")]
+        code, out, _ = self._run(argv, self.webhook())
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertTrue(payload["skipped"])
+        self.assertEqual(payload["reason"], "dry_run")
+        self.assertEqual(payload["chunks"], 1)
+        self.assertEqual(self.server.requests, [])
+
+    def test_push_success_json_and_title_override(self) -> None:
+        argv = ["--file", str(self._report()), "--title", "自定义标题", "--ledger", str(self.tmp / "l.jsonl")]
+        code, out, err = self._run(argv, self.webhook())
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual((payload["ok"], payload["sent"], payload["title"]), (True, 1, "自定义标题"))
+        self.assertIn("已推送 1/1", err)
+        self.assertEqual(self.server.requests[0]["body"]["card"]["header"]["title"]["content"], "自定义标题")
+        entry = json.loads((self.tmp / "l.jsonl").read_text())
+        self.assertTrue(entry["report"].endswith("2026-12-03-premarket.md"))
+
+    def test_push_failure_exit_1(self) -> None:
+        self.server.responses = [{"json": {"code": 19024, "msg": "Key Words Not Found"}}] * 2
+        argv = ["--file", str(self._report()), "--ledger", str(self.tmp / "l.jsonl")]
+        code, out, err = self._run(argv, self.webhook())
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out)["ok"])
+        self.assertIn("FEISHU_WEBHOOK_KEYWORD", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

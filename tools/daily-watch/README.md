@@ -58,6 +58,7 @@ tools/daily-watch/
 ├── config-examples/          # 示例配置，--init 时复制到 config/
 │   ├── daily-watchlist.example.yaml
 │   ├── daily-watchlist.env.example
+│   ├── feishu.env.example
 │   ├── daily-watchlist.watchlist.example.md
 │   ├── hypothesis-tracker.example.yaml
 │   └── hypothesis-tracker.rules.example.md
@@ -69,6 +70,7 @@ tools/daily-watch/
 │   ├── fetch_macro_data.py   # 宏观数据（VIX/SPY/QQQ/GLD/WTI/BTC）
 │   ├── sync_hypothesis.py    # 假设状态同步
 │   ├── trade_stats.py        # 交易统计
+│   ├── feishu_notify.py      # 日报飞书推送（Webhook / App Bot，见「飞书推送」节）
 │   └── workspace_paths.py    # 路径解析（被其他脚本引用）
 └── templates/                # 报告模板
     ├── daily-watchlist-report-template.md
@@ -100,6 +102,7 @@ portfolio/                    # 交易和持仓
 |------|------|
 | `daily-watchlist.yaml` | 主配置（模块开关、阈值、关注主题） |
 | `daily-watchlist.env` | API key |
+| `feishu.env` | 飞书推送凭据（可选，见「飞书推送」节） |
 | `daily-watchlist-watchlist.md` | 股票池 |
 | `hypothesis-tracker.yaml` | 假设追踪配置（确定性阈值、交易规则、风控） |
 | `hypothesis-tracker.rules.md` | 投资纪律（文本，供假设决策参考） |
@@ -303,6 +306,37 @@ VIX / SPY / QQQ / GLD / WTI / BTC 的当前价和涨跌幅表格
 
 Longbridge Skill/CLI 是独立 Agent 扩展，不是本脚本的内置数据源。需要时按[官方说明](https://open.longbridge.com/zh-CN/skill/)另行安装和授权。
 
+## 飞书推送（可选）
+
+日报 / 盘前日报落盘并补完运行账本 close 行后，推送到飞书。接法参照 daily_stock_analysis（MIT）的 `feishu_sender`：配了群自定义机器人 Webhook 就优先走 Webhook，没配则走应用机器人（App Bot）三元组；两项都没配时脚本 exit 0 跳过，不影响报告落盘。
+
+凭据放 `config/feishu.env`（也认 `config/daily-watchlist.env` 与环境变量，优先级：环境变量 > `feishu.env` > `daily-watchlist.env`），示例见 `config-examples/feishu.env.example`：
+
+| 变量 | 说明 |
+|------|------|
+| `FEISHU_WEBHOOK_URL` | 群自定义机器人 Webhook；消息发到机器人所在群 |
+| `FEISHU_WEBHOOK_SECRET` | 机器人开了「签名校验」才填；没配会回 19021。旧名 `FEISHU_SECRET` 也认 |
+| `FEISHU_WEBHOOK_KEYWORD` | 机器人开了「自定义关键词」才填，自动加在每条消息开头；没配会回 19024。旧名 `FEISHU_KEYWORDS` 也认 |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_CHAT_ID` | App Bot 三元组（三项须齐，缺项 exit 1 并点名）；需 `im:message` 或 `im:message:send_as_bot` 权限 |
+| `FEISHU_RECEIVE_ID_TYPE` | `chat_id`（缺省）/ `open_id` / `union_id` / `user_id` / `email` |
+| `FEISHU_DOMAIN` | `feishu`（缺省）/ `lark`（国际版） |
+| `FEISHU_MAX_BYTES` | 单条消息请求体上限，缺省 20000 字节 |
+
+版式与可靠性：
+
+- Markdown → lark_md：标题转加粗、管道表转「列：值」行（每行自带列名，断片后仍可读）、列表转 `•`、引用去标记；围栏代码块原样保留。
+- 卡片（interactive）优先、纯文本兜底；超长按**序列化后的实际请求体字节数**分片（Webhook 官方上限 20KB、App Bot 卡片 30KB），多片时标题带「i/n」后缀、片尾带页码，片间停 1 秒。
+- 发送账本 `data/.state/feishu-sent.jsonl`：同一内容整单推成功后自动跳过；分片半途失败重跑时从断点续推，不重发已成功的片。手工重发加 `--force`。
+- App Bot 直接调 OpenAPI（`im/v1/messages`，带 `uuid` 幂等键），不依赖 lark-oapi SDK，零新增依赖。
+
+```bash
+python3 tools/daily-watch/scripts/feishu_notify.py --check                    # 只读诊断，不发送
+python3 tools/daily-watch/scripts/feishu_notify.py --file output/daily-watch/2026-12/2026-12-03.md --dry-run
+python3 tools/daily-watch/scripts/feishu_notify.py --file output/daily-watch/2026-12/2026-12-03.md
+```
+
+stdout 输出一行 JSON（`ok` / `skipped` / `reason` / `mode` / `sent` / `chunks` / `via` / `detail`）。退出码：0=已推送或跳过（未配置、已推过）；1=发送失败或 App Bot 凭据不全；2=用法或文件错误。回码 19024 / 19021 分别对应机器人开了关键词 / 签名校验而本地没配，`detail` 里带提示。
+
 ## 环境变量
 
 配置文件 `config/daily-watchlist.env`：
@@ -337,6 +371,8 @@ DISABLE_MOOTDX=
 | `fetch_macro_data.py` | 拉取宏观指标（VIX/SPY/QQQ/GLD/WTI/BTC） | JSON 到 stdout |
 | `sync_hypothesis.py` | 扫描 hypothesis/ 下的假设文件，输出状态汇总 | 终端输出 |
 | `trade_stats.py` | 读取 portfolio/trades.csv 计算交易统计 | 终端输出 |
+| `feishu_notify.py --check` | 飞书推送配置只读诊断（不发送） | 终端输出 |
+| `feishu_notify.py --file <报告.md>` | 把日报 Markdown 推到飞书（卡片优先、超长分片、账本去重） | JSON 到 stdout |
 
 所有数据脚本的结构化数据输出到 stdout（JSON），日志和警告输出到 stderr。
 
