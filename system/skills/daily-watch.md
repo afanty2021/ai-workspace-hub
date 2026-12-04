@@ -41,7 +41,7 @@ Agent 首次使用时检查上述条件，缺什么补什么。
    ```
 3. 持久化钩子自动落 data/（失败不阻塞日报）；引用外链文章时 agent 顺手 `save_news_snapshot.py --input <临时md>` 存原文
 4. 脚本输出报告骨架到 `output/daily-watch/YYYY-MM/YYYY-MM-DD.md`
-5. Agent 用 websearch 补充新闻：异动原因、财报反应、行业动态
+5. Agent 用 websearch 补充新闻：异动原因、财报反应、行业动态。叙述里引用的历史价位与区间累计涨跌（「N 日前高点」「三日累计」）必须回源 `python3 tools/daily-watch/scripts/price_windows.py <ticker>`（或 series 查询）的输出，不得凭记忆或转抄旧报告（2026-12-04 max 评审 I-7：mover 行曾写序列里不存在的「12-01 高点 146.70」）。
 6. Agent 扫描 `hypothesis/H*.md`。可确认的行情/财报信号先写入 `evidence/YYYY-MM/`，再把证据 ID 引用到相关假设；主题匹配仍只提示，不自动造证据。登记前判业务时点与可得时点，跨时区按当期实际偏移填 `available_at`（三时点口径见 `system/integrations/object-model.md`）。**异动票若无 entity 档案或档案 >90 天未更新，除登记证据外在报告尾注提示「开一次轻量 screen」——价格信号先行的反向通道（Q-20261109-03）**
 7. 最终报告写入，更新 `workspace/meta/active-context.md`
 8. 报告落盘后补运行账本 close 行（一步命令，含 `--evidence`，见「运行账本」）

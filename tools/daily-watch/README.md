@@ -70,6 +70,7 @@ tools/daily-watch/
 │   ├── fetch_macro_data.py   # 宏观数据（VIX/SPY/QQQ/GLD/WTI/BTC）
 │   ├── sync_hypothesis.py    # 假设状态同步
 │   ├── trade_stats.py        # 交易统计
+│   ├── price_windows.py     # 区间涨跌/年内峰谷回源读数（screen 与日报叙述的取数入口）
 │   ├── feishu_notify.py      # 日报飞书推送（Webhook / App Bot，见「飞书推送」节）
 │   └── workspace_paths.py    # 路径解析（被其他脚本引用）
 └── templates/                # 报告模板
@@ -374,6 +375,7 @@ DISABLE_MOOTDX=
 | `fetch_macro_data.py` | 拉取宏观指标（VIX/SPY/QQQ/GLD/WTI/BTC） | JSON 到 stdout |
 | `sync_hypothesis.py` | 扫描 hypothesis/ 下的假设文件，输出状态汇总 | 终端输出 |
 | `trade_stats.py` | 读取 portfolio/trades.csv 计算交易统计 | 终端输出 |
+| `price_windows.py <ticker>` | 区间涨跌（5D/20D/60D/120D/250D/YTD）与年内峰谷、最近几根 bar 的回源读数，带基准日（本地 series，零网络） | 终端输出（Markdown；`--json` 原始读数） |
 | `feishu_notify.py --check` | 飞书推送配置只读诊断（不发送） | 终端输出 |
 | `feishu_notify.py --file <报告.md>` | 把日报 Markdown 推到飞书（卡片优先、超长分片、账本去重） | JSON 到 stdout |
 
