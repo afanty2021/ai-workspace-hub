@@ -298,6 +298,11 @@ def _flush_table(rows: list[str], out: list[str], table_style: str = "bullets") 
         for cells in parsed[1:]:
             cells = cells + [""] * (width - len(cells))
             lines.append("| " + " | ".join(_escape_cell(cell) for cell in cells) + " |")
+        if out and out[-1].strip():
+            # 表前补段落边界（2026-12-04 评审 I-1）：小标题/正文与表格之间没有空行时，整段首行不是
+            # 竖线，is_table_block 判为非表格——既不计入单卡表数（JSON 2.0 卡最多 5 个表格组件），
+            # 超预算时也不按数据行切
+            out.append("")
         out.extend(lines)
         return
     header, body = parsed[0], parsed[1:]
@@ -329,11 +334,24 @@ def _convert_line(line: str) -> str:
     return line.rstrip()
 
 
+def _close_table(rows: list[str], out: list[str], table_style: str, next_line: str = "") -> None:
+    """表格段落收尾：刷出表格；v2 版式下若紧跟着非空行（正文/围栏），补一个空行作段落边界。
+
+    表后边界让「表尾紧贴正文」不再粘进表格段落（渲染层可能把正文吞成表格行）。
+    v1（bullets）不补，行为与修复前逐字节一致。
+    """
+    if not rows:
+        return
+    _flush_table(rows, out, table_style)
+    if table_style == "markdown" and next_line.strip():
+        out.append("")
+
+
 def format_feishu_markdown(content: str, table_style: str = "bullets") -> str:
     """通用 Markdown → 飞书 lark_md：标题转加粗、列表转 •；管道表按 table_style 处理。
 
     ``table_style="bullets"``（卡片 v1）转「列：值」行；``"markdown"``（卡片 v2）保留
-    md 表格语法直排。
+    md 表格语法直排，并保证表格前后有段落边界（表格自成一段，单卡表数才数得准）。
     """
     text = strip_frontmatter(content).replace("\r\n", "\n").replace("\r", "\n")
     out: list[str] = []
@@ -342,7 +360,7 @@ def format_feishu_markdown(content: str, table_style: str = "bullets") -> str:
     for raw in text.split("\n"):
         line = raw.rstrip()
         if line.lstrip().startswith("```"):
-            _flush_table(table, out, table_style)
+            _close_table(table, out, table_style, line)
             table = []
             in_fence = not in_fence
             out.append(line)
@@ -353,7 +371,7 @@ def format_feishu_markdown(content: str, table_style: str = "bullets") -> str:
         if line.strip().startswith("|"):
             table.append(line)
             continue
-        _flush_table(table, out, table_style)
+        _close_table(table, out, table_style, line)
         table = []
         out.append(_convert_line(line))
     _flush_table(table, out, table_style)
@@ -865,6 +883,7 @@ def push_report(
         "via": [] if not dry_run else None,
     }
     start = 0
+    previous: dict[str, Any] | None = None
     if not force:
         previous = ledger_latest(ledger, key)
         if previous and previous.get("status") == "ok":
@@ -893,6 +912,12 @@ def push_report(
     if dry_run:
         result.update(skipped=True, reason="dry_run")
         return result
+    if start > 0:
+        # 续推承接前序片的版式记录：ok 行的 via 自足，只读 ok 行判降级时不漏早前片的 text-fallback；
+        # 旧账本行没有 via 的片记 "unknown"
+        carried = (previous or {}).get("via")
+        carried = [str(via) for via in carried[:start]] if isinstance(carried, list) else []
+        result["via"] = carried + ["unknown"] * (start - len(carried))
 
     def record(status: str, done: int) -> None:
         ledger_write(
@@ -916,6 +941,9 @@ def push_report(
         if not finished:
             sleep(CHUNK_PAUSE_SECONDS)
     result["sent"] = sent
+    if previous is not None and 0 < total <= start:
+        # 遗留/手编账本里 done==total 的 partial 行：没有剩余片可发，补一行 ok 让账本收敛
+        record("ok", done=total)
     return result
 
 
@@ -1006,6 +1034,8 @@ def main(argv: list[str] | None = None) -> int:
     settings = load_settings()
     if args.card_version:
         settings = replace(settings, card_version=args.card_version)
+    if args.max_bytes is not None:
+        settings = replace(settings, max_bytes=args.max_bytes)  # --check 也吃 --max-bytes：诊断与实发同一口径
     if args.check:
         return run_check(settings)
     if not args.file:

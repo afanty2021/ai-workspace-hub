@@ -489,6 +489,23 @@ class BlankValueGuardTests(unittest.TestCase):
                     APPEND.append_to_file(path, **kwargs)
                 self.assertEqual(path.read_text(encoding="utf-8"), before)
 
+    def test_api_rejects_non_string_values_before_touching_file(self) -> None:
+        # Python API 传非字符串 / 非（键, 值）二元组：同样 SystemExit 且文件零字节变动，
+        # 不等到 .strip() 抛 AttributeError、或解包时抛 ValueError
+        path = self._fixture()
+        before = path.read_text(encoding="utf-8")
+        for kwargs in (
+            {"list_field": "based_on", "items": [3]},
+            {"map_field": "entity_salience", "entries": [("600660.SH", 1)]},
+            {"map_field": "entity_salience", "entries": [("600660.SH",)]},
+            {"map_field": "entity_salience", "entries": ["600660.SH=core"]},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(SystemExit) as cm:
+                    APPEND.append_to_file(path, **kwargs)
+                self.assertIn("ERROR", str(cm.exception.code))
+                self.assertEqual(path.read_text(encoding="utf-8"), before)
+
     def test_nonblank_values_still_accepted(self) -> None:
         path = self._fixture()
         result = APPEND.append_to_file(path, list_field="based_on", items=["值得写的条目"])

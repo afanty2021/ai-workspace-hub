@@ -157,9 +157,17 @@ def append_to_file(
     # 空键/空值 entry 一律非法——此前 `not args.item` 对 [""] 为假值放行、`=` 检查只验
     # 分隔符不验两侧，空值写进 frontmatter 属「错归写盘」家族，靠 YAML 复验兜底=静默失败。
     for value in items or ():
+        if not isinstance(value, str):
+            # Python API 传非字符串（如 [3]）：同样在动文件前裁决，不等到 .strip() 抛 AttributeError
+            raise SystemExit(f"ERROR: --item 须为字符串（收到 {type(value).__name__}：{value!r}）")
         if not value.strip():
             raise SystemExit(f"ERROR: --item 不能为空串或纯空白（收到 {value!r}）")
-    for key, value in entries or ():
+    for entry in entries or ():
+        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            raise SystemExit(f"ERROR: --entry 须为（键, 值）二元组（收到 {entry!r}）")
+        key, value = entry
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise SystemExit(f"ERROR: --entry 的键与值须为字符串（收到 {key!r}={value!r}）")
         if not key.strip():
             raise SystemExit(f"ERROR: --entry 的键不能为空（收到 {key!r}={value!r}）")
         if not value.strip():

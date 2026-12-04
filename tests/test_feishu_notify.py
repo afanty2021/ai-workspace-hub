@@ -250,6 +250,26 @@ class FormatV2Tests(unittest.TestCase):
         out = fn.format_feishu_markdown(src, table_style="markdown")
         self.assertIn("| 不是 | 表格 |\n|---|---|", out)
 
+    def test_glued_table_gets_paragraph_boundaries_in_v2(self) -> None:
+        # I-1：v2 版式保证表格前后有段落边界——小标题/正文与表格同段（无空行）时表格自成一段，
+        # is_table_block 才认得出、单卡表数才数得准
+        src = "**小标题**\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n表后紧贴的正文"
+        out = fn.format_feishu_markdown(src, table_style="markdown")
+        self.assertEqual(out, "**小标题**\n\n| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |\n\n表后紧贴的正文")
+        self.assertTrue(fn.is_table_block(out.split("\n\n")[1]))
+
+    def test_table_before_fence_gets_boundary_in_v2(self) -> None:
+        out = fn.format_feishu_markdown("| 甲 |\n|---|\n| 1 |\n```\n代码\n```", table_style="markdown")
+        self.assertEqual(out, "| 甲 |\n| --- |\n| 1 |\n\n```\n代码\n```")
+
+    def test_v1_bullets_layout_untouched_by_boundary_fix(self) -> None:
+        # v1 不补边界：表格转「列：值」行，与修复前逐字节一致
+        src = "**小标题**\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n表后紧贴的正文"
+        self.assertEqual(
+            fn.format_feishu_markdown(src, table_style="bullets"),
+            "**小标题**\n• 甲：1 | 乙：2\n表后紧贴的正文",
+        )
+
 
 class CardVersionTests(unittest.TestCase):
     def test_v2_card_schema_structure(self) -> None:
@@ -419,6 +439,7 @@ class TableChunkTests(unittest.TestCase):
         for chunk in chunks:
             self.assertLessEqual(len(chunk.encode("utf-8")), 400)
         self.assertEqual(_squash("".join(chunks)), _squash(block))
+        self.assertIsNone(fn._split_table_rows(block, _fits(400)))  # None 契约：表头+1 字符都装不下
 
     def test_table_single_oversized_row_hard_split_conserves(self) -> None:
         # A-I3 M13：表格中部单行超预算——该行必须被硬切，单片不得超预算、内容零丢失
@@ -518,6 +539,30 @@ class MaxTablesChunkTests(unittest.TestCase):
         joined = _squash("".join(chunks))
         for i in range(40):  # 大表每个数据行都完整出现在拼接里（重发表头不计）
             self.assertIn(_squash(f"| {i} |"), joined)
+
+    def test_split_table_tail_counts_toward_next_chunk(self) -> None:
+        # I-2：大表按行拆完后，片尾那张完整表计入下片表数——漏计会让下片塞进 6 张表撞单卡上限。
+        # 片 3 = 大表尾片 + 4 张小表（恰好 5 表），第 5 张小表被顶到新片
+        big = "| 大表 |\n| --- |\n" + "\n".join(f"| {i} | {'值' * 40} |" for i in range(6))
+        small = ["| 表%d |\n| --- |\n| %d-甲 |" % (i, i) for i in range(6)]
+        text = "\n\n".join([small[0], big] + small[1:])
+        chunks = fn.chunk_text(text, _fits(600), max_tables=5)
+        counts = [self._table_blocks(chunk) for chunk in chunks]
+        self.assertEqual(counts, [1, 1, 5, 1])
+        self.assertGreater(counts[2], counts[1])  # 尾片确实吸收了后续小表，而不是被字节预算顶走
+
+    def test_table_count_resets_after_each_settlement(self) -> None:
+        # 结除断片后表数清零：11 张表、字节都放得下 → 恰好 3 片（5/5/1）；不清零会过度分片
+        chunks = fn.chunk_text(self._tables(11), _fits(100000), max_tables=5)
+        self.assertEqual([self._table_blocks(chunk) for chunk in chunks], [5, 5, 1])
+
+    def test_glued_heading_table_counts_after_v2_format(self) -> None:
+        # I-1 端到端：小标题与表格同段（无空行）——v2 版式补段界后每张表都被计数，
+        # 7 张表 → 2 片（5/2），而不是整段计 0 表拼成 1 片
+        src = "\n\n".join(f"**小标题{i}**\n| 表{i} |\n| --- |\n| {i}-甲 |" for i in range(7))
+        formatted = fn.format_feishu_markdown(src, table_style="markdown")
+        chunks = fn.chunk_text(formatted, _fits(100000), max_tables=5)
+        self.assertEqual([self._table_blocks(chunk) for chunk in chunks], [5, 2])
 
 
 # ---------------------------------------------------------------------------
@@ -978,6 +1023,69 @@ class LedgerTests(_ServerCase):
             other = fn.sender_fingerprint(fn.make_sender(variant, "T"), "body")
             self.assertNotEqual(baseline, other, msg=str(variant))
 
+    def test_already_sent_negative_done_clamps_to_zero(self) -> None:
+        self.push(self.webhook(), "# 晨报\n\n正文")
+        ledger = self.tmp / "ledger.jsonl"
+        entries = [json.loads(line) for line in ledger.read_text().splitlines()]
+        entries[-1]["done"] = -3
+        ledger.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n",
+                          encoding="utf-8")
+        second = self.push(self.webhook(), "# 晨报\n\n正文")
+        self.assertTrue(second["skipped"])
+        self.assertEqual(second["sent"], 0)
+
+    def test_resumed_ok_row_via_covers_all_chunks(self) -> None:
+        # 片 1 卡片被拒降级文本、片 2 两种版式都失败 → 续推完成后 ok 行的 via 覆盖全部片，
+        # 并保留片 1 的降级记录（只读 ok 行判降级不再漏）
+        self.server.responses = [
+            {"json": {"code": 19024, "msg": "Key Words Not Found"}},  # 片 1 卡片被拒
+            {"json": {"code": 0}},                                    # 片 1 文本兜底成功
+            {"json": {"code": 99999}}, {"json": {"code": 99999}},    # 片 2 卡片、文本都失败
+        ]
+        first = self.push(self.webhook(), self.LONG, max_bytes=2000)
+        self.assertFalse(first["ok"])
+        self.assertEqual(first["sent"], 1)
+        second = self.push(self.webhook(), self.LONG, max_bytes=2000)
+        self.assertTrue(second["ok"])
+        self.assertEqual(second["resumed_from"], 1)
+        last = json.loads((self.tmp / "ledger.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((last["status"], last["done"]), ("ok", second["chunks"]))
+        self.assertEqual(len(last["via"]), second["chunks"])
+        self.assertTrue(last["via"][0].startswith("text-fallback"), last["via"][0])
+        self.assertEqual(last["via"][1:], ["card"] * (second["chunks"] - 1))
+
+    def test_resume_marks_unknown_for_legacy_rows_without_via(self) -> None:
+        # 修复前的账本行没有 via：续推后 ok 行对早前片记 "unknown"，长度仍与片数对齐
+        self.server.responses = [{"json": {"code": 0}}] + [{"json": {"code": 99999}}] * 2
+        first = self.push(self.webhook(), self.LONG, max_bytes=2000)
+        self.assertFalse(first["ok"])
+        ledger = self.tmp / "ledger.jsonl"
+        entries = [json.loads(line) for line in ledger.read_text().splitlines()]
+        for entry in entries:
+            entry.pop("via", None)
+        ledger.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n",
+                          encoding="utf-8")
+        second = self.push(self.webhook(), self.LONG, max_bytes=2000)
+        self.assertTrue(second["ok"])
+        last = json.loads(ledger.read_text().splitlines()[-1])
+        self.assertEqual(last["via"][0], "unknown")
+        self.assertEqual(len(last["via"]), second["chunks"])
+
+    def test_partial_row_at_total_converges_to_ok_without_resending(self) -> None:
+        # 手编/遗留账本：partial 行 done==total（没有剩余片可发）→ 不重发，账本补一行 ok 收敛
+        self.push(self.webhook(), "# 晨报\n\n正文")
+        ledger = self.tmp / "ledger.jsonl"
+        entries = [json.loads(line) for line in ledger.read_text().splitlines()]
+        entries[-1]["status"] = "partial"
+        ledger.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n",
+                          encoding="utf-8")
+        second = self.push(self.webhook(), "# 晨报\n\n正文")
+        self.assertTrue(second["ok"])
+        self.assertEqual(second["sent"], 0)
+        self.assertEqual(len(self.server.requests), 1)
+        last = json.loads(ledger.read_text().splitlines()[-1])
+        self.assertEqual((last["status"], last["done"], last["total"]), ("ok", 1, 1))
+
 
 # ---------------------------------------------------------------------------
 # CLI
@@ -1112,6 +1220,15 @@ class CliTests(_ServerCase):
         self.assertEqual(code, 0)
         self.assertIn("降级文本", err)
         self.assertIn("text-fallback", err)
+
+    def test_check_honors_max_bytes_override(self) -> None:
+        # --check 也吃 --max-bytes：诊断与实发同一口径，不再出现「--check 绿、推送时才被拒」
+        code, out, _ = self._run(["--check", "--max-bytes", "500"], self.webhook())
+        self.assertEqual(code, 1)
+        self.assertIn("500 字节低于下限", out)
+        code, out, _ = self._run(["--check", "--max-bytes", "40000"], self.webhook(max_bytes=500))
+        self.assertEqual(code, 0)
+        self.assertIn("40000 字节", out)
 
 
 if __name__ == "__main__":
