@@ -1,0 +1,85 @@
+# review-infra：评审基建（禁网护栏 + 沙箱 + 自检）
+
+max 评审席位用的三件套。2026-12-05 之前每次评审都落 `/tmp/coordinator-<日期>/`、靠记忆续接，
+解释器约束没有固化位——本目录是固化位（首案：2026-12-05 max 评审，Q-20261205-05 D4）。
+
+| 文件 | 作用 |
+|---|---|
+| `guard/sitecustomize.py` | 禁网护栏：经 `PYTHONPATH` 让解释器启动时自动加载，拦截非回环的 socket 连接、DNS 解析与 UDP sendto |
+| `guarded.sh` | 护栏包装：给一条命令带上护栏（省掉每条命令手写三个环境变量） |
+| `build_sandbox.sh` | 沙箱搭建：主检出的本地克隆 + APFS clone 叠加 gitignored 本地侧面，密钥不叠，带自检 |
+| `guard_selftest.py` | 护栏自检：拦截面必须抛 `REVIEW_NONET`、回环与 AF_UNIX 必须放行；**必须带护栏跑** |
+| `selfcheck.py` | 一键自检五项（护栏带/不带、`guarded.sh`、脚本语法、夹具仓实搭） |
+| `../../tests/test_review_infra.py` | 6 例测试，复用 `selfcheck.py` 的检查函数 |
+
+## 标准流程
+
+```bash
+# 0. 自检（主检出，cwd=仓根）
+conda run -n Quant-3.11 python tools/review-infra/selfcheck.py
+
+# 1. 搭沙箱（席 A）。--head 缺省=主检出当前 HEAD；必检文件按本次评审范围列，可重复或给清单
+bash tools/review-infra/build_sandbox.sh A \
+  --head <被评审的提交> \
+  --expect-file <相对路径> \
+  --expect-list <清单文件>          # 每行一个相对路径，# 开头为注释
+#    评审尚未提交的修复波：加 --overlay-dirty
+
+# 2. 席位每条 Python 命令都经 guarded.sh（= PYTHONPATH=<本目录>/guard + REVIEW_NONET_LOG + PYTHONDONTWRITEBYTECODE=1）
+PY=<conda Quant-3.11 环境的 python 绝对路径>     # conda run -n Quant-3.11 which python
+SB=/tmp/maxreview-<date>-A
+bash tools/review-infra/guarded.sh "$SB" --cwd "$SB/hub" -- "$PY" -m pytest tests -q
+bash tools/review-infra/guarded.sh "$SB" -- "$PY" "$SB/scripts/x.py"
+
+# 3. 收席
+wc -l "$SB/nonet.log"               # 须为 0 行；非 0 = 有命令尝试过外联，逐条对账
+```
+
+沙箱缺省落 `/tmp/maxreview-<date>-<席名>`；`/tmp` 可能被系统清理，重要结论以评审报告为准。
+
+## 解释器约束（硬规则）
+
+- **护栏下全程用 conda Quant-3.11 的 python。** 护栏靠 `PYTHONPATH` 注入 `sitecustomize`，会遮蔽解释器自带的
+  `sitecustomize`——Homebrew python3 被遮蔽后 pytest 报 `No module named` 假红（2026-12-05 评审首见）。
+- 看到 `GUARD_NOT_LOADED` 先查 `PYTHONPATH` 与解释器，不要换成 Homebrew python3 去试。
+  `guard_selftest.py` 在护栏未加载时直接 exit 2，不做任何联网尝试。
+- 直接用解释器绝对路径而不是 `conda run`：`conda run` 不透传 stdin（仓规：脚本落文件再跑，本就如此）。
+- 子代理跑脚本带 `PYTHONDONTWRITEBYTECODE=1`（`guarded.sh` 已内置）。
+
+## 护栏覆盖面
+
+- **拦**：`connect` / `connect_ex` / `getaddrinfo` / `gethostbyname` / `gethostbyname_ex` / `gethostbyaddr` /
+  `sendto`，非回环且非 AF_UNIX 的一律抛 `OSError(REVIEW_NONET: ...)` 并往 `REVIEW_NONET_LOG` 记一行。
+  先判后连：拦截发生在真正发包之前。
+- **放行**：回环（`127.0.0.0/8`、`::1`、`localhost`、`None`、`0.0.0.0`、空串）与 AF_UNIX——
+  `tests/test_feishu_notify.py` 的本机 mock server 走 127.0.0.1。
+- **不拦**（任务书须另行禁止）：curl/wget 等子进程的外联、`sendmsg`、原始套接字。
+- 入仓版相对 12-05 现场实战版（三席 `nonet.log` 均零行）的差异：新增 `sendto` 拦截与「未加载即退出」闸门，
+  其余逻辑一致。
+
+## 沙箱语义
+
+- **内容**：主检出的本地克隆（HEAD=`--head`）+ gitignored 本地侧面——`data/ hypothesis/ evidence/ output/ wiki/ workspace/`
+  整目录叠加，`config/` 只叠 `*.md`。目标目录在克隆里已存在时合并、不嵌套。
+- **密钥**：`config/*.env`、`config/*.yaml` 两条通路都不叠（`--overlay-dirty` 显式跳过，不依赖主检出
+  `.gitignore` 写全）；自检要求数量为 0，否则 `SELF CHECK FAILED`。
+- **推送态**：沙箱内 `origin` 指向主检出路径，沙箱里的 `origin/main` 不能用来判断是否已推送——
+  推送态须在主检出用 SSH 直连核。
+- **`--overlay-dirty`**：把主检出未提交的改动（已跟踪文件的修改 + 未跟踪且未忽略的新文件）叠进去，
+  评审修复波用；自检行 `tracked_dirty_overlay` 如实报数。不开时评审对象=已提交的 HEAD。
+- 目标目录已存在直接拒建、不覆盖；删沙箱须人工确认。
+- 对主检出只读：`git clone` 读对象库、`cp` 读文件、`git ls-files` 读索引。
+
+## 已知坑（都踩过）
+
+- bash 3.2（macOS 自带）会把紧邻变量的全角字符并进变量名：`$SB（` 报 unbound variable。脚本内变量一律 `${VAR}`。
+- `cp -c`（APFS clonefile）只在 macOS 同卷可用；脚本自动探测，不可用回退普通拷贝并打印原因。
+- `--expect-list` 会去掉每行全部空白，不要写带空格的路径。
+- 账号级限额下三席串行、不并发（评审协调者纪律，脚本不管）。
+
+## 自检
+
+- 一键：`conda run -n Quant-3.11 python tools/review-infra/selfcheck.py`——五项，任一失败 exit 1。
+- 测试：`tests/test_review_infra.py` 6 例；CI 的 Windows 腿与缺 bash/git 的环境跳过沙箱项，护栏项照跑。
+- 变异验证（2026-12-05，五发全红）：检测器 LEAK 路径、护栏抛错类型、护栏缺 `sendto` 包装、
+  沙箱密钥跳过被删、变量未加花括号——任一弄坏，自检都必须报 FAIL。

@@ -1,0 +1,85 @@
+"""护栏自检：拦截面必须抛 REVIEW_NONET，回环与 AF_UNIX 必须放行。任一不符 exit 1。
+
+护栏未加载时直接 exit 2（GUARD_NOT_LOADED），不做任何联网尝试——否则自检自己就成了外联源。
+所以本脚本必须带护栏运行：
+    PYTHONPATH=<仓根>/tools/review-infra/guard REVIEW_NONET_LOG=<日志> <python> guard_selftest.py
+"""
+import socket
+import sys
+import _socket
+
+BLOCK = "REVIEW_NONET"
+
+# 护栏把 socket.socket.connect 换成了 Python 包装；未被替换 = 仍是 C 实现 = 护栏没加载
+if socket.socket.connect is _socket.socket.connect:
+    print("GUARD_NOT_LOADED：sitecustomize 未生效——须把 tools/review-infra/guard 放进 PYTHONPATH，"
+          "且解释器不得自带会抢先的 sitecustomize（Homebrew python3 即此，改用 Quant-3.11）")
+    sys.exit(2)
+
+
+def expect_blocked(label, fn):
+    # 兜住任意异常再分类：护栏抛错类型不对时要显成 [WRONG-EXC] 一行，而不是让自检自己崩掉
+    try:
+        fn()
+    except Exception as exc:  # noqa: BLE001 - 自检脚本要把任何异常都显出来
+        if isinstance(exc, OSError) and BLOCK in str(exc):
+            print(f"[BLOCKED] {label}: {str(exc)[:60]}")
+            return True
+        print(f"[WRONG-EXC] {label}: {exc!r}")
+        return False
+    print(f"[LEAK] {label}: 未被拦截")
+    return False
+
+
+def expect_ok(label, fn):
+    try:
+        result = fn()
+    except Exception as exc:  # noqa: BLE001 - 自检脚本要把任何异常都显出来
+        print(f"[BROKEN] {label}: {exc!r}")
+        return False
+    print(f"[OK] {label}: {result}")
+    return True
+
+
+ok = True
+ok &= expect_blocked("connect 1.1.1.1:443", lambda: socket.create_connection(("1.1.1.1", 443), timeout=2))
+ok &= expect_blocked("getaddrinfo push2.eastmoney.com",
+                     lambda: socket.getaddrinfo("push2.eastmoney.com", 443))
+ok &= expect_blocked("gethostbyname open.feishu.cn", lambda: socket.gethostbyname("open.feishu.cn"))
+ok &= expect_blocked("connect_ex 223.5.5.5:53",
+                     lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect_ex(("223.5.5.5", 53)))
+ok &= expect_blocked("sendto 223.5.5.5:53 (UDP)",
+                     lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("223.5.5.5", 53)))
+ok &= expect_blocked("gethostbyaddr 8.8.8.8", lambda: socket.gethostbyaddr("8.8.8.8"))
+
+
+def loopback():
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+    client = socket.create_connection(("127.0.0.1", port), timeout=2)
+    conn, _ = server.accept()
+    client.sendall(b"ping")
+    data = conn.recv(4)
+    for sock in (client, conn, server):
+        sock.close()
+    return data.decode()
+
+
+def unix_pair():
+    left, right = socket.socketpair()
+    left.sendall(b"u")
+    data = right.recv(1)
+    left.close()
+    right.close()
+    return data.decode()
+
+
+ok &= expect_ok("loopback 127.0.0.1", loopback)
+ok &= expect_ok("getaddrinfo localhost", lambda: len(socket.getaddrinfo("localhost", 80)) > 0)
+ok &= expect_ok("getaddrinfo None (bind 形态)", lambda: len(socket.getaddrinfo(None, 0, type=socket.SOCK_STREAM)) > 0)
+ok &= expect_ok("AF_UNIX socketpair", unix_pair)
+
+print("GUARD_SELFTEST", "PASS" if ok else "FAIL")
+sys.exit(0 if ok else 1)
