@@ -22,3 +22,4 @@
 - 至少 3 次真实研究后，才建议把反复出现的偏好固化成模板。
 - 用户没有表达的偏好不得代填为“已确认”。
 - 研究报告按 `system/templates/research-report.md` 写入稳定 `id`，后续假设和证据只用 ID 关联，不依赖标题猜测。
+- 区间读数与估值窗口读数回源（2026-12-05 max 评审 I-4/I-5/I-12 修根，与 `system/skills/research.md` 同纪律）：价格区间（YTD/52 周/N 日前高点）走 `python3 tools/daily-watch/scripts/price_windows.py <ticker>`，估值「N 年窗」分位走 `python3 tools/daily-watch/scripts/valuation_percentile.py <ticker>`，都带基准日/窗起点转引，禁止临场手算或自定窗口口径。
