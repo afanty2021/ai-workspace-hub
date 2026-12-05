@@ -9,6 +9,9 @@
 口径：
 - ND  = 最新收盘 / 往前数第 N 根 bar 的收盘 - 1（N 个交易日，不含当日），与日报 5d/20d 列同口径。
 - YTD = 最新收盘 / 上一自然年最后一个交易日收盘 - 1。
+- 52 周 = 日历 365 天窗（as_of−365 天起算，含全部窗内 bar），高低点带日期；「距 52 周低点」收盘与盘中最低分列。
+  禁把「末 250/252 根 bar」念成「52 周」——首案（2026-12-05 max 评审 I-5）：北方华创末 252 根窗低点距 as-of
+  378 个自然日，在日历窗外，据此定的破位线比真实窗内低点低 8.4~8.8%。
 - 峰谷按收盘与盘中最高/最低分列，都带日期；并列时一并列出（最多 3 个）。
 - 数据不足时该窗口为 None（表格显示「—」），不估算。
 - 价格按 series 原样（不复权）；除权缺口自负其责。
@@ -23,10 +26,12 @@ import argparse
 import json
 import re
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Sequence
 
 WINDOWS = (5, 20, 60, 120, 250)
+WEEK52_DAYS = 365
 MAX_TIE_DATES = 3
 # 裸 000/399 段是交易所指数：权威时序在 index/series/（与日报 load_rolling_stats 同路由）
 INDEX_CODE_RE = re.compile(r"(000|399)\d{3}")
@@ -80,6 +85,7 @@ def price_windows(
             "prev_close": None, "day_change": None,
             "windows": {window: {"ret": None, "base_date": None, "base_close": None} for window in WINDOWS},
             "ytd": None, "year_extremes": {"max_close": None, "min_close": None, "max_high": None, "min_low": None},
+            "week52": None,
             "from_max_high": None, "from_max_close": None, "recent": [],
         }
     closes = [_num(row, "close") for row in dated]
@@ -103,6 +109,26 @@ def price_windows(
             ytd = {"ret": last_close / base_close - 1, "base_date": _day(prior_year[-1]), "base_close": base_close}
     max_high = _extreme(same_year, "high", high=True)
     max_close = _extreme(same_year, "close", high=True)
+    week_start = (date.fromisoformat(_day(last)) - timedelta(days=WEEK52_DAYS)).isoformat()
+    week_rows = [row for row in dated if _day(row) >= week_start]
+    w_min_low = _extreme(week_rows, "low", high=False)
+    w_max_high = _extreme(week_rows, "high", high=True)
+    w_min_close = _extreme(week_rows, "close", high=False)
+    w_max_close = _extreme(week_rows, "close", high=True)
+    week52 = {
+        "start_date": _day(week_rows[0]) if week_rows else None,
+        "end_date": _day(last),
+        "days": WEEK52_DAYS,
+        "bars": len(week_rows),
+        "full_series": len(week_rows) == len(dated),
+        "max_close": w_max_close,
+        "min_close": w_min_close,
+        "max_high": w_max_high,
+        "min_low": w_min_low,
+        "from_min_close": last_close / w_min_close["value"] - 1 if w_min_close and w_min_close["value"] else None,
+        "from_min_low": last_close / w_min_low["value"] - 1 if w_min_low and w_min_low["value"] else None,
+        "from_max_high": last_close / w_max_high["value"] - 1 if w_max_high and w_max_high["value"] else None,
+    }
     return {
         "requested_as_of": as_of or "",
         "as_of": _day(last),
@@ -119,6 +145,7 @@ def price_windows(
             "max_high": max_high,
             "min_low": _extreme(same_year, "low", high=False),
         },
+        "week52": week52,
         "from_max_high": last_close / max_high["value"] - 1 if max_high and max_high["value"] else None,
         "from_max_close": last_close / max_close["value"] - 1 if max_close and max_close["value"] else None,
         "recent": [
@@ -192,6 +219,22 @@ def format_markdown(ticker: str, snap: dict[str, Any]) -> str:
         lines.append(f"| {label} | {value} | {day} |")
     lines.append(f"| 距盘中最高 | {_pct(snap['from_max_high'])} | — |")
     lines.append(f"| 距最高收盘 | {_pct(snap['from_max_close'])} | — |")
+    week52 = snap.get("week52")
+    if week52:
+        tag = "全史（序列不足 52 周）" if week52["full_series"] else f"日历 {week52['days']} 天"
+        lines += [
+            "",
+            f"52 周（{tag}：{week52['start_date']}~{week52['end_date']}，{week52['bars']} 根 bar）",
+            "",
+            "| 52 周窗 | 值 | 日期 |",
+            "|---|---|---|",
+        ]
+        for label, key in (("最高收盘", "max_close"), ("最低收盘", "min_close"),
+                           ("盘中最高", "max_high"), ("盘中最低", "min_low")):
+            value, day = _extreme_cell(week52[key])
+            lines.append(f"| {label} | {value} | {day} |")
+        lines.append(f"| 距 52 周最低收盘 | {_pct(week52['from_min_close'])} | — |")
+        lines.append(f"| 距 52 周盘中最低 | {_pct(week52['from_min_low'])} | — |")
     if snap["recent"]:
         lines += ["", "| 日期 | 开 | 高 | 低 | 收 | 涨跌 |", "|---|---|---|---|---|---|"]
         for row in snap["recent"]:

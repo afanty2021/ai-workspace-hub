@@ -74,6 +74,8 @@ TUSHARE_TOKEN=你的_token
 python3 tools/daily-watch/scripts/check_setup.py
 ```
 
+> **tushare 财务接口的日期参数语义（2026-12-05 max 评审协调者两案实测）**：财务类接口（`income` / `balancesheet` / `fina_indicator` / `forecast` / `express`）的 `start_date` / `end_date` 是**公告日期**窗，不是报告期窗——按报告期取数用 `period="20251231"`（单期），或拉全量后按 `end_date` 过滤；直觉式「报告期窗」参数会让最新一期静默缺行（年报要次年 4 月才公告），TTM／连降计数少一期不报错。行情类接口（`daily` / `daily_basic` / `adj_factor`）的 start/end 才是交易日期。另：`daily_basic.total_mv` 单位是万元；`adj_factor` 在停牌日也有行而 `daily` 没有，二者日期集之差即停牌日。
+
 ### 3. 多市场个人研究：启用 yfinance
 
 ```bash

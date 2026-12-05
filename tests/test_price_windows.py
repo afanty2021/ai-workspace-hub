@@ -98,6 +98,50 @@ class ExtremesTests(unittest.TestCase):
         self.assertIsNone(PW.price_windows(rows, as_of="2020-01-01")["as_of"])
 
 
+class Week52Tests(unittest.TestCase):
+    """52 周 = 日历 365 天窗（I-5 修根）：末 250/252 根 bar 不得念成「52 周」。"""
+
+    def test_week52_excludes_bars_older_than_365_days(self) -> None:
+        rows = _rows(400)  # 2025-01-02 起约 56 周，首根在窗外
+        snap = PW.price_windows(rows)
+        week52 = snap["week52"]
+        self.assertFalse(week52["full_series"])
+        self.assertEqual(week52["end_date"], snap["as_of"])
+        self.assertLess(week52["bars"], 400)
+        self.assertGreater(week52["bars"], 240)
+        start = date.fromisoformat(week52["start_date"])
+        end = date.fromisoformat(week52["end_date"])
+        self.assertLessEqual((end - start).days, 365)
+        self.assertGreaterEqual((end - start).days, 360)
+        # 窗外最老的 bar（序列最低收盘）不进 52 周窗
+        self.assertEqual(week52["min_close"]["date"], week52["start_date"])
+
+    def test_week52_readings_and_offsets(self) -> None:
+        rows = [
+            {"date": "2026-03-02", "open": 10.0, "high": 11.0, "low": 9.0, "close": 10.0},
+            {"date": "2026-09-01", "open": 40.0, "high": 42.0, "low": 39.0, "close": 40.0},
+            {"date": "2026-12-04", "open": 50.0, "high": 52.0, "low": 48.0, "close": 50.0},
+        ]
+        snap = PW.price_windows(rows)
+        week52 = snap["week52"]
+        self.assertTrue(week52["full_series"])  # 不足 52 周 → 窗=全史并标注
+        self.assertEqual((week52["min_low"]["value"], week52["min_low"]["date"]), (9.0, "2026-03-02"))
+        self.assertEqual((week52["max_high"]["value"], week52["max_high"]["date"]), (52.0, "2026-12-04"))
+        self.assertAlmostEqual(week52["from_min_low"], 50.0 / 9.0 - 1)
+        self.assertAlmostEqual(week52["from_min_close"], 50.0 / 10.0 - 1)
+        self.assertIsNone(PW.price_windows([])["week52"])
+
+    def test_week52_window_shifts_with_as_of(self) -> None:
+        rows = _rows(500)  # 跨度 > 365 天
+        snap = PW.price_windows(rows, as_of=rows[-2]["date"])
+        week52 = snap["week52"]
+        self.assertEqual(week52["end_date"], rows[-2]["date"])
+        self.assertFalse(week52["full_series"])
+        start = date.fromisoformat(week52["start_date"])
+        self.assertGreaterEqual(start, date.fromisoformat(rows[-2]["date"]) - timedelta(days=365))
+        self.assertLess(week52["bars"], len(rows))
+
+
 class CliTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
