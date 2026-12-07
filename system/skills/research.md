@@ -101,7 +101,7 @@ wiki_pages_loaded: []
 - **成长拆解**（归财务传导模块）：量价拆分 + 环比三指标（营收/归母/扣非）；爆发期票禁只用同比叙事。
 - **现金流质量**（归财务传导模块）：净利润 vs 经营现金流对齐度 + FCF；背离必须写明方向和量级。
 - **护城河证据**（归竞争格局模块）：定价权 / ROE 持续性 / 份额趋势三选二，落公司层面证据，禁只写行业描述。
-- **估值**：走模块四双分位纪律（EXP-20261108-01），不在此重复。「N 年窗」分位一律回源 `python3 tools/daily-watch/scripts/valuation_percentile.py <ticker>`（滚动 N 年窗，窗起点与 bar 数随读数落纸；daily_basic 全史缓存落 `data/market/valuation/<ticker>.csv`），禁止临场自定「自 N 年前年初起」式窗口——首案（2026-12-05 max 评审 I-12）：同一张方法卡两种「3 年窗」实现并存，跨样本不可比。
+- **估值**：走模块四双分位纪律（EXP-20261108-01），不在此重复。「N 年窗」分位一律回源 `python3 tools/daily-watch/scripts/valuation_percentile.py <ticker>`（滚动 N 年窗，窗起点与 bar 数随读数落纸；daily_basic 全史缓存落 `data/market/valuation/<ticker>.csv`；缓存陈旧/缺失时的生产与回补一律走 `python3 tools/daily-watch/scripts/build_valuation_cache.py`（在册唯一写端，读端不写缓存），禁止临场另起脚本直写缓存），禁止临场自定「自 N 年前年初起」式窗口——首案（2026-12-05 max 评审 I-12）：同一张方法卡两种「3 年窗」实现并存，跨样本不可比。
 
 ## 核心结论
 - 一句话能讲清的判断，事实与推测分开。

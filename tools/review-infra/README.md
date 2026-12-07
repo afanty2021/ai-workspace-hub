@@ -54,6 +54,8 @@ wc -l "$SB/nonet.log"               # 须为 0 行；非 0 = 有命令尝试过�
   先判后连：拦截发生在真正发包之前。
 - **放行**：回环/未指定地址（`127.0.0.0/8`、`::1`、`::`、`0.0.0.0`、`None`、空串）、字面
   `localhost` 与 AF_UNIX——`tests/test_feishu_notify.py` 的本机 mock server 走 127.0.0.1。
+  例外面不覆盖 `getnameinfo`：它按整体入参判，sockaddr 元组字符串化后不是 IP 字面量——
+  即便解析回环地址也拦（2026-12-07 复查 r2 M-3 补注；方向安全=过度拦截，现测试面未触反向解析）。
   判定顺序是**先按 `ipaddress.ip_address` 解析再判回环**：解析不出 IP 的主机名一律拦——
   `127.evil.com` 这类伪装主机名借 `startswith("127.")` 过闸的形态已被堵死（2026-12-07 I-6，
   guard_selftest 有专门一发）。

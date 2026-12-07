@@ -71,6 +71,8 @@ tools/daily-watch/
 │   ├── sync_hypothesis.py    # 假设状态同步
 │   ├── trade_stats.py        # 交易统计
 │   ├── price_windows.py     # 区间涨跌/年内峰谷回源读数（screen 与日报叙述的取数入口）
+│   ├── valuation_percentile.py  # 估值 N 年窗分位读数（读端；缓存 data/market/valuation/<ticker>.csv）
+│   ├── build_valuation_cache.py  # 估值缓存生产/回补（在册唯一写端；tushare daily_basic 全史/增量）
 │   ├── feishu_notify.py      # 日报飞书推送（Webhook / App Bot，见「飞书推送」节）
 │   └── workspace_paths.py    # 路径解析（被其他脚本引用）
 └── templates/                # 报告模板

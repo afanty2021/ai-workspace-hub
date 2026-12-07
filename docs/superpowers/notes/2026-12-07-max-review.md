@@ -264,7 +264,7 @@ I-9（金周五单日涨幅）见四节，已由三源裁决。B 席清单第 3 
 | 条目 | 处置 |
 |---|---|
 | I-1 | 落地 `valuation_percentile.py`：`last` 带 `last_date` 日期锚，markdown 陈旧值标 `值@日期`+尾部提示行；测试 3 发（陈旧回退/渲染/JSON last_date） |
-| I-2 | 落地 `tools/daily-watch/scripts/build_valuation_cache.py`（在册唯一写端：tushare daily_basic 全史/增量、10 年分片+限频间隔、token 不落日志）+离线单测 9 发（阳性对照=真读端 load_rows 回读）；`research.md:104` 契约行已指名该写端 |
+| I-2 | 落地 `tools/daily-watch/scripts/build_valuation_cache.py`（在册唯一写端：tushare daily_basic 全史/增量、10 年分片+限频间隔、token 不落日志）+离线单测 11 发（阳性对照=真读端 load_rows 回读；原记 9 发=计数错报，2026-12-07 复查 r2 M-1 勘正）。〔2026-12-07 复查 r2 I-复查1 勘正：原记「`research.md:104` 契约行已指名该写端」系声明超前树——当时契约行只有读端与缓存路径；写端指针随复查修复笔补进 research.md/first-research.md/README 脚本表〕 |
 | I-3 | 工具自述：`price_windows.py` JSON 加 `adjust:"none"`、52 周表尾固定口径提示行（指 research.md「复权口径」段）、docstring 改「日历回看 365 天、含两端共 366 自然日」；文档桥三件=`system/skills/research.md`（区间读数回源 bullet 后新增复权口径 bullet）/`first-research.md`/`system/templates/research-report.md`（新 blockquote）——窗内含除权除息日须用 tushare daily×adj_factor 自算并注因子与日期，不得与在案 qfq 读数并列；中微勘注两处=R2:95（174.01=旧末 252 根窗值、日历窗 qfq 低 171.82@2025-12-04、+61.5%→日历窗 +63.55%）与 `wiki/entities/688012.md` 技术面行同注 |
 | I-4 | 公司口径精确化三处（profile:135／entity 688012 复评增量／R1:211→「公司口径约 34.9%~35.7%」）+跨度标注八处（R2:82/120/129/163、R1:146、queue Q-20261205-02 行、active-context-archive 12-05 条、entity 002371 对照行——末处为修根覆盖面换位形态补检，评审枚举外）＝「35%~37%=公司口径下界到代理上界的跨度」；friction-log 12-05 条内的旧引文按史不改 |
 | I-5 | week52 测试锁补齐：窗口边界含两端（365 天前 bar 在窗、366 天前不在——366 天口径锁）、max_close 值断言、并列主日期=最早、ties>3 露总数、full_series 两标签、四个距高距低渲染；定向变异一发（`>=`→`>`）确认必红后还原 |

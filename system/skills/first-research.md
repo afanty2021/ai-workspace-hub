@@ -22,7 +22,7 @@
 - 至少 3 次真实研究后，才建议把反复出现的偏好固化成模板。
 - 用户没有表达的偏好不得代填为“已确认”。
 - 研究报告按 `system/templates/research-report.md` 写入稳定 `id`，后续假设和证据只用 ID 关联，不依赖标题猜测。
-- 区间读数与估值窗口读数回源（2026-12-05 max 评审 I-4/I-5/I-12 修根，与 `system/skills/research.md` 同纪律）：价格区间（YTD/52 周/N 日前高点）走 `python3 tools/daily-watch/scripts/price_windows.py <ticker>`，估值「N 年窗」分位走 `python3 tools/daily-watch/scripts/valuation_percentile.py <ticker>`，都带基准日/窗起点转引，禁止临场手算或自定窗口口径。
+- 区间读数与估值窗口读数回源（2026-12-05 max 评审 I-4/I-5/I-12 修根，与 `system/skills/research.md` 同纪律）：价格区间（YTD/52 周/N 日前高点）走 `python3 tools/daily-watch/scripts/price_windows.py <ticker>`，估值「N 年窗」分位走 `python3 tools/daily-watch/scripts/valuation_percentile.py <ticker>`（缓存陈旧/缺失时的生产与回补一律走 `build_valuation_cache.py` 在册唯一写端，禁止临场另起脚本直写缓存），都带基准日/窗起点转引，禁止临场手算或自定窗口口径。
 - 复权口径（2026-12-07 max 评审 I-3 修根，与 `system/skills/research.md` 同纪律）：`price_windows.py` 出不复权价（JSON `adjust="none"`）；窗内含除权除息日时一律改用复权序列（tushare `daily` × `adj_factor` 自算并注因子与除息日期），不得与在案 qfq 读数并列混引——首案中微 688012：不复权 +40.27% vs qfq 真值 +63.55%（171.82@2025-12-04）。
 - 派生指标同口径（2026-12-05 硬规则，与 `system/skills/research.md` 及模板「关键证据」同纪律）：由披露数加减除得出的派生数，相加减的两个数、相除的分子与分母必须同口径同期；以报表科目代理披露口径时先核两口径在基期是否相等，不等的禁止跨口径相减、只给区间并标「代理上界/下界」；披露了单季值/同口径值的直接用披露值。
 - 研报与新闻转引（2026-12-05 硬规则，同上）：卖方盈利预测/目标价/订单金额带机构+研报日期，落笔前核该机构最新一版；同一机构不同报告的数字分列出处；定位不到原报告/公告的金额标「二手·未回源」，不进入「多口径咬合」论证。
