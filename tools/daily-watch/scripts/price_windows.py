@@ -9,12 +9,15 @@
 口径：
 - ND  = 最新收盘 / 往前数第 N 根 bar 的收盘 - 1（N 个交易日，不含当日），与日报 5d/20d 列同口径。
 - YTD = 最新收盘 / 上一自然年最后一个交易日收盘 - 1。
-- 52 周 = 日历 365 天窗（as_of−365 天起算，含全部窗内 bar），高低点带日期；「距 52 周低点」收盘与盘中最低分列。
+- 52 周 = 日历回看 365 天窗：起点 = 序列末根（= as_of，可用 --as-of 截）−365 自然日，**含两端**
+  （跨度 366 个自然日），窗内 bar 全进窗；高低点带日期；「距 52 周低点」收盘与盘中最低分列。
   禁把「末 250/252 根 bar」念成「52 周」——首案（2026-12-05 max 评审 I-5）：北方华创末 252 根窗低点距 as-of
   378 个自然日，在日历窗外，据此定的破位线比真实窗内低点低 8.4~8.8%。
-- 峰谷按收盘与盘中最高/最低分列，都带日期；并列时一并列出（最多 3 个）。
-- 数据不足时该窗口为 None（表格显示「—」），不估算。
-- 价格按 series 原样（不复权）；除权缺口自负其责。
+- 峰谷按收盘与盘中最高/最低分列，都带日期；并列时一并列出，超过 3 个显示总数 + 前 3 个（A-M6）。
+- 数据不足时该窗口为 None（表格显示「—」），不估算；价格字段 ≤0 视为脏数据不进峰谷（A-M2）。
+- 价格按 series 原样（**不复权**，JSON `adjust="none"` 自述）：窗内含除权除息日时距高/距低失真
+  （首案 2026-12-07 max 评审 I-3：中微 688012 10 转 4.9 后工具读数 +40.27% vs 复权真值 +63.55%）；
+  研究引用一律用复权序列自算（system/skills/research.md「价格窗口与复权口径」），勿与在案 qfq 读数并列。
 
 用法：
     python tools/daily-watch/scripts/price_windows.py 300476.SZ
@@ -64,7 +67,8 @@ def window_returns(closes: Sequence[float], windows: Sequence[int] = WINDOWS) ->
 
 def _extreme(rows: Sequence[dict[str, Any]], key: str, *, high: bool) -> dict[str, Any] | None:
     valued = [(_num(row, key), _day(row)) for row in rows]
-    valued = [(value, day) for value, day in valued if value is not None]
+    # A-M2：价格 ≤0 是脏数据（真实价格不可能非正），0 落进 low 会冒当"最低"
+    valued = [(value, day) for value, day in valued if value is not None and value > 0]
     if not valued:
         return None
     target = max(value for value, _ in valued) if high else min(value for value, _ in valued)
@@ -81,6 +85,7 @@ def price_windows(
         dated = [row for row in dated if _day(row) <= as_of]
     if not dated:
         return {
+            "adjust": "none",  # I-3 自述：本工具只出不复权口径
             "requested_as_of": as_of or "", "as_of": None, "year": None, "bars": 0, "last_close": None,
             "prev_close": None, "day_change": None,
             "windows": {window: {"ret": None, "base_date": None, "base_close": None} for window in WINDOWS},
@@ -127,9 +132,11 @@ def price_windows(
         "min_low": w_min_low,
         "from_min_close": last_close / w_min_close["value"] - 1 if w_min_close and w_min_close["value"] else None,
         "from_min_low": last_close / w_min_low["value"] - 1 if w_min_low and w_min_low["value"] else None,
+        "from_max_close": last_close / w_max_close["value"] - 1 if w_max_close and w_max_close["value"] else None,
         "from_max_high": last_close / w_max_high["value"] - 1 if w_max_high and w_max_high["value"] else None,
     }
     return {
+        "adjust": "none",  # I-3 自述：本工具只出不复权口径
         "requested_as_of": as_of or "",
         "as_of": _day(last),
         "year": year,
@@ -189,7 +196,13 @@ def _extreme_cell(item: dict[str, Any] | None) -> tuple[str, str]:
     if not item:
         return "—", "—"
     dates = item["dates"]
-    shown = item["date"] + (f"（并列：{'、'.join(dates[1:])}）" if len(dates) > 1 else "")
+    ties = item.get("ties", len(dates))
+    if ties > MAX_TIE_DATES:  # A-M6：超过 3 个并列要露总数，不能静默截断
+        shown = f"{item['date']} 等 {ties} 个并列（{'、'.join(dates[:MAX_TIE_DATES])}…）"
+    elif len(dates) > 1:
+        shown = item["date"] + f"（并列：{'、'.join(dates[1:])}）"
+    else:
+        shown = item["date"]
     return _px(item["value"]), shown
 
 
@@ -221,7 +234,7 @@ def format_markdown(ticker: str, snap: dict[str, Any]) -> str:
     lines.append(f"| 距最高收盘 | {_pct(snap['from_max_close'])} | — |")
     week52 = snap.get("week52")
     if week52:
-        tag = "全史（序列不足 52 周）" if week52["full_series"] else f"日历 {week52['days']} 天"
+        tag = "全史（序列不足 52 周）" if week52["full_series"] else f"日历 {week52['days']} 天（含两端）"
         lines += [
             "",
             f"52 周（{tag}：{week52['start_date']}~{week52['end_date']}，{week52['bars']} 根 bar）",
@@ -235,6 +248,14 @@ def format_markdown(ticker: str, snap: dict[str, Any]) -> str:
             lines.append(f"| {label} | {value} | {day} |")
         lines.append(f"| 距 52 周最低收盘 | {_pct(week52['from_min_close'])} | — |")
         lines.append(f"| 距 52 周盘中最低 | {_pct(week52['from_min_low'])} | — |")
+        lines.append(f"| 距 52 周最高收盘 | {_pct(week52.get('from_max_close'))} | — |")  # A-M1
+        lines.append(f"| 距 52 周盘中最高 | {_pct(week52.get('from_max_high'))} | — |")  # A-M1
+        lines += [
+            "",
+            "> 口径：以上价格按 series 原样（不复权）。窗内含除权除息日时距高/距低读数失真，"
+            "研究引用一律用复权序列自算（见 system/skills/research.md「价格窗口与复权口径」），"
+            "并把复权因子与除息日期一并记录。",
+        ]
     if snap["recent"]:
         lines += ["", "| 日期 | 开 | 高 | 低 | 收 | 涨跌 |", "|---|---|---|---|---|---|"]
         for row in snap["recent"]:
@@ -253,6 +274,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="输出原始读数 JSON")
     parser.add_argument("--data-root", help="数据根目录（缺省自动解析 <workspace>/data）")
     args = parser.parse_args(argv)
+    if args.as_of:  # A-M5：非法日期硬错；压缩式归一成 ISO 再比（原样字符串比较会漏筛）
+        raw = args.as_of.strip()
+        normalized = raw.replace("-", "")
+        if len(normalized) == 8 and normalized.isdigit():
+            normalized = f"{normalized[:4]}-{normalized[4:6]}-{normalized[6:]}"
+        try:
+            date.fromisoformat(normalized)
+        except ValueError:
+            raise SystemExit(
+                f"ERROR: --as-of 非法日期：{args.as_of!r}（YYYY-MM-DD 或 YYYYMMDD）") from None
+        args.as_of = normalized
     from market_data_io import resolve_data_root
 
     root = Path(args.data_root) if args.data_root else resolve_data_root()

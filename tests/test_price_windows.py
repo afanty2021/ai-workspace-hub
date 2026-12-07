@@ -88,6 +88,28 @@ class ExtremesTests(unittest.TestCase):
         self.assertAlmostEqual(snap["from_max_high"], 20.0 / 40.0 - 1)
         self.assertAlmostEqual(snap["from_max_close"], 20.0 / 30.0 - 1)
 
+    def test_nonpositive_prices_are_dirty_data_not_extremes(self) -> None:
+        # A-M2：low=0 是脏数据（真实价格不可能非正），不冒当"52 周最低"
+        rows = [
+            {"date": "2026-01-05", "open": 10.0, "high": 11.0, "low": 0.0, "close": 10.0},
+            {"date": "2026-01-06", "open": 12.0, "high": 13.0, "low": 8.0, "close": 12.0},
+        ]
+        snap = PW.price_windows(rows)
+        item = snap["year_extremes"]["min_low"]
+        self.assertEqual((item["value"], item["date"]), (8.0, "2026-01-06"))
+
+    def test_tie_primary_date_is_earliest_and_over_three_ties_show_total(self) -> None:
+        # A-M6 + I-5：并列主日期=最早一天；超过 3 个并列必须露总数，不静默截断
+        days = ["2026-01-02", "2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"]
+        rows = [{"date": day, "open": 5.0, "high": 5.5, "low": 5.0, "close": 5.0} for day in days]
+        snap = PW.price_windows(rows)
+        item = snap["year_extremes"]["min_low"]
+        self.assertEqual(item["date"], days[0])
+        self.assertEqual(item["ties"], 5)
+        text = PW.format_markdown("000000.SZ", snap)
+        self.assertIn("等 5 个并列", text)
+        self.assertIn("…）", text)
+
     def test_as_of_truncates_and_recent_bars(self) -> None:
         rows = _rows(40)
         cut = rows[-3]["date"]
@@ -142,6 +164,38 @@ class Week52Tests(unittest.TestCase):
         self.assertLess(week52["bars"], len(rows))
 
 
+
+    def test_week52_boundary_bar_exactly_365_days_back_is_included(self) -> None:
+        # I-5 + 366 天口径锁：窗含两端——恰好 365 天前的 bar 在窗内、366 天前的不在
+        end = date(2026, 12, 4)
+        inside = (end - timedelta(days=365)).isoformat()
+        outside = (end - timedelta(days=366)).isoformat()
+        rows = [
+            {"date": outside, "open": 5.0, "high": 5.5, "low": 4.5, "close": 5.0},
+            {"date": inside, "open": 6.0, "high": 6.5, "low": 5.5, "close": 6.0},
+            {"date": end.isoformat(), "open": 7.0, "high": 7.5, "low": 6.5, "close": 7.0},
+        ]
+        snap = PW.price_windows(rows)
+        week52 = snap["week52"]
+        self.assertEqual(week52["start_date"], inside)
+        self.assertEqual(week52["bars"], 2)
+        self.assertEqual(week52["min_low"]["value"], 5.5)  # 窗外 4.5 不进峰谷
+
+    def test_week52_max_close_value_and_from_max_rendered(self) -> None:
+        # I-5（max_close 值锁）+ A-M1：距最高收盘/距盘中最高进 JSON 与 markdown
+        rows = [
+            {"date": "2026-03-02", "open": 10.0, "high": 11.0, "low": 9.0, "close": 10.0},
+            {"date": "2026-09-01", "open": 40.0, "high": 42.0, "low": 39.0, "close": 40.0},
+            {"date": "2026-12-04", "open": 50.0, "high": 52.0, "low": 48.0, "close": 50.0},
+        ]
+        snap = PW.price_windows(rows)
+        week52 = snap["week52"]
+        self.assertAlmostEqual(week52["max_close"]["value"], 50.0)
+        self.assertAlmostEqual(week52["from_max_close"], 0.0)  # 末根即最高收盘
+        self.assertAlmostEqual(week52["from_max_high"], 50.0 / 52.0 - 1)
+        text = PW.format_markdown("000000.SZ", snap)
+        self.assertIn("| 距 52 周最高收盘 | +0.00% |", text)
+        self.assertIn("| 距 52 周盘中最高 | -3.85% |", text)
 class CliTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -180,6 +234,49 @@ class CliTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             PW.main(["999999.SZ", "--data-root", str(self.root)])
         self.assertIn("找不到本地序列", str(cm.exception.code))
+
+
+    def test_markdown_renders_week52_distances_and_adjust_hint(self) -> None:
+        # A-M1 + I-3：四个距高距低读数齐 + 不复权口径提示行；JSON 带 adjust="none"
+        rows = _rows(300)  # 跨度 > 365 天 → 非 full_series
+        self._write("market/series/300476.SZ.jsonl", rows)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = PW.main(["300476.SZ", "--data-root", str(self.root)])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        for cell in ("| 距 52 周最低收盘 |", "| 距 52 周盘中最低 |",
+                     "| 距 52 周最高收盘 |", "| 距 52 周盘中最高 |"):
+            self.assertIn(cell, text)
+        self.assertIn("不复权", text)
+        self.assertIn("价格窗口与复权口径", text)
+        self.assertIn("日历 365 天（含两端）", text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            PW.main(["300476.SZ", "--data-root", str(self.root), "--json"])
+        self.assertEqual(json.loads(out.getvalue())["adjust"], "none")
+
+    def test_full_series_and_windowed_tags_differ(self) -> None:
+        # I-5：full_series 两种标签都要会渲染（序列不足 52 周 vs 日历窗）
+        self._write("market/series/300476.SZ.jsonl", _rows(30))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            PW.main(["300476.SZ", "--data-root", str(self.root)])
+        self.assertIn("全史（序列不足 52 周）", out.getvalue())
+
+    def test_invalid_as_of_is_hard_error_and_compact_accepted(self) -> None:
+        # A-M5：非法日期硬错；压缩式 YYYYMMDD 归一成 ISO 生效
+        rows = _rows(40)
+        self._write("market/series/300476.SZ.jsonl", rows)
+        with self.assertRaises(SystemExit) as cm:
+            PW.main(["300476.SZ", "--data-root", str(self.root), "--as-of", "2026-13-40"])
+        self.assertIn("非法日期", str(cm.exception.code))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = PW.main(["300476.SZ", "--data-root", str(self.root),
+                            "--as-of", rows[-3]["date"].replace("-", "")])
+        self.assertEqual(code, 0)
+        self.assertIn(rows[-3]["date"], out.getvalue())  # 压缩式 as_of 截断生效（末根=该日）
 
 
 if __name__ == "__main__":
