@@ -4,15 +4,17 @@
     conda run -n Quant-3.11 python tools/review-infra/selfcheck.py
 
 五项，任一失败 exit 1：
-  1. 护栏自检（子进程经 PYTHONPATH 加载 guard/sitecustomize.py）：拦截面全部抛 REVIEW_NONET、
-     回环与 AF_UNIX 放行，且 nonet.log 留下拦截记录
+  1. 护栏自检（子进程经 PYTHONPATH 加载 guard/sitecustomize.py）：拦截面（8 类，2026-12-07 起
+     含 I-6 伪装主机名形态与 getnameinfo）全部抛 REVIEW_NONET、逐类各留 ≥1 条日志，回环与
+     AF_UNIX 放行
   2. 护栏未加载形态：guard_selftest.py 须直接 exit 2（GUARD_NOT_LOADED），不发起任何联网尝试
   3. guarded.sh 包装：经它启动的 python 里 connect 已被替换、REVIEW_NONET_LOG 指向沙箱
   4. 沙箱脚本语法：bash -n
   5. 沙箱实搭：临时夹具仓（入库文件 + gitignored 本地侧 + config 密钥 + 未提交改动）逐项断言——
      叠加到位、密钥零外泄、已存在的目录合并不嵌套、必检文件、--overlay-dirty 开/关两形态、
      目标已存在拒建、缺必检文件报红、提交不存在报错
-tests/test_review_infra.py 直接复用这里的函数。Windows 缺 bash 的沙箱项跳过（护栏项照跑）。
+tests/test_review_infra.py 直接复用这里的函数。Windows 缺 bash 的沙箱项跳过（护栏项照跑）；
+本机可跑时 SKIP 按 FAIL 计（I-7：原实现 SKIP 计 PASS，自检"全绿"可能零沙箱检查）。
 """
 from __future__ import annotations
 
@@ -26,7 +28,8 @@ HERE = Path(__file__).resolve().parent
 GUARD = HERE / "guard"
 SANDBOX_SH = HERE / "build_sandbox.sh"
 GUARDED_SH = HERE / "guarded.sh"
-BLOCK_KINDS = {"connect", "connect_ex", "getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "sendto"}
+BLOCK_KINDS = {"connect", "connect_ex", "getaddrinfo", "gethostbyname", "gethostbyname_ex",
+               "gethostbyaddr", "sendto", "getnameinfo"}  # getnameinfo：2026-12-07 A-I4② 入面
 SANDBOX_AVAILABLE = sys.platform != "win32" and shutil.which("bash") is not None and shutil.which("git") is not None
 
 
@@ -49,12 +52,23 @@ def _run(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 300) 
 
 
 def check_guard(python: str, work: Path) -> tuple[bool, str]:
-    """项 1：带护栏跑 guard_selftest.py，须 PASS 且日志有 ≥6 条拦截记录。"""
+    """项 1：带护栏跑 guard_selftest.py，须 PASS、拦截面逐类留痕、输出无 [LEAK]/[WRONG-EXC]。
+
+    A-I3 残 a/b（2026-12-07）：①显式扫 stdout 的 [LEAK]/[WRONG-EXC]，不单靠 rc 传导；
+    ②kinds == BLOCK_KINDS——每个拦截面至少各留 1 条记录（原 len>=6 只数总数，八类里
+    六类全靠同一面也过）。
+    """
     log = work / "nonet.log"
     proc = _run([python, str(HERE / "guard_selftest.py")], _env(PYTHONPATH=str(GUARD), REVIEW_NONET_LOG=str(log)))
     lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     kinds = {line.split("\t")[0] for line in lines if "\t" in line}
-    ok = proc.returncode == 0 and "GUARD_SELFTEST PASS" in proc.stdout and len(lines) >= 6 and kinds <= BLOCK_KINDS
+    ok = (
+        proc.returncode == 0
+        and "GUARD_SELFTEST PASS" in proc.stdout
+        and "[LEAK]" not in proc.stdout
+        and "[WRONG-EXC]" not in proc.stdout
+        and kinds == BLOCK_KINDS  # 每类 ≥1 且无未知面（新面必须先登记再放行）
+    )
     stderr = f"\nstderr: {proc.stderr.strip()}" if proc.stderr.strip() else ""
     detail = f"rc={proc.returncode} 日志 {len(lines)} 行 kinds={sorted(kinds)}\n{proc.stdout.strip()}{stderr}"
     return ok, detail
@@ -118,7 +132,8 @@ def make_fixture(root: Path) -> tuple[Path, str]:
     _git(main, "commit", "-q", "-m", "init")
     sha = _git(main, "rev-parse", "HEAD")
     _write(main / "output/research/a.md", "local report\n")
-    _write(main / "data/x/y.csv", "a,b\n")
+    _write(main / "data/x/y.csv", "a,b\nurl=https://demo.invalid?api_token=FAKEDEMO0000\n")  # I-12：凭据样式扫描须命中 1
+    _write(main / "data/.DS_Store", "")  # A-M8：叠加剔除须报 1
     _write(main / "config/secret.env", "TOKEN=never-copy\n")
     _write(main / "config/secret.yaml", "key: never-copy\n")
     _write(main / "system/skills/x.md", "modified\n")      # 已跟踪文件未提交修改
@@ -154,6 +169,8 @@ def check_sandbox(work: Path) -> tuple[bool, str]:
     expect("① rc=0 且 SANDBOX_BUILT", p1.returncode == 0 and "SANDBOX_BUILT" in p1.stdout, p1)
     expect("① HEAD=夹具提交", (hub / "AGENTS.md").is_file() and _git(hub, "rev-parse", "HEAD") == sha)
     expect("① gitignored 叠加到位", (hub / "output/research/a.md").read_text() == "local report\n" and (hub / "data/x/y.csv").is_file())
+    expect("① 凭据样式扫描如实报数（I-12 D6）", "credential_hits_in_overlay=1" in p1.stdout, p1)
+    expect("① .DS_Store 剔除（A-M8）", "dsstore_removed=1" in p1.stdout, p1)
     expect("① config md 叠加、密钥两件不在", (hub / "config/pool.md").is_file() and not (hub / "config/secret.env").exists()
            and not (hub / "config/secret.yaml").exists() and "secrets_in_sandbox=0" in p1.stdout)
     expect("① 克隆里已存在的目录合并不嵌套", (hub / "evidence/README.md").is_file() and not (hub / "evidence/evidence").exists())
@@ -184,6 +201,19 @@ def check_sandbox(work: Path) -> tuple[bool, str]:
     return ok, "\n".join(notes)
 
 
+def _verdict(results: list[tuple[str, bool, str]]) -> bool:
+    """I-7：SKIP 项在本机明明可跑（SANDBOX_AVAILABLE）时按 FAIL 计——闸门被静默跳过=闸门失效。
+
+    SKIP 只在环境真跑不了（Windows 缺 bash/git）时是合法降级；沙箱项在 macOS/Linux 必须
+    实跑，凡出现 SKIP 即红。原实现 SKIP 计 PASS，护栏自检"全绿"可能零沙箱检查。
+    """
+    skipped = [label for label, _passed, detail in results if "SKIP" in detail]
+    if skipped and SANDBOX_AVAILABLE:
+        print(f"SKIP 计 FAIL（I-7）：本机可跑却跳过 {len(skipped)} 项 → {skipped}")
+        return False
+    return all(passed for _label, passed, _detail in results)
+
+
 def main(argv: list[str] | None = None) -> int:
     import tempfile
 
@@ -196,9 +226,8 @@ def main(argv: list[str] | None = None) -> int:
             ("沙箱脚本语法", *check_syntax()),
             ("沙箱实搭", *check_sandbox(work)),
         ]
-    ok = True
+    ok = _verdict(results)
     for index, (label, passed, detail) in enumerate(results, 1):
-        ok = ok and passed
         print(f"{index}. [{('PASS' if passed else 'FAIL') if 'SKIP' not in detail else 'SKIP'}] {label}")
         for line in detail.splitlines():
             print(f"     {line}")

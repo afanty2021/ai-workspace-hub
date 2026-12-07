@@ -85,6 +85,9 @@ overlay_dir() {
   cp -R ${CP_OPTS[@]+"${CP_OPTS[@]}"} "$MAIN/$1/." "$SB/hub/$1/"
 }
 for d in data hypothesis evidence output wiki workspace; do overlay_dir "$d"; done
+# A-M8（2026-12-07 评审）：macOS 桌面残留 .DS_Store 不进沙箱
+DSSTORE=$(find "$SB/hub" -name .DS_Store -type f 2>/dev/null | wc -l | tr -d ' ')
+if [ "$DSSTORE" -gt 0 ]; then find "$SB/hub" -name .DS_Store -type f -delete; fi
 mkdir -p "$SB/hub/config"
 CONFIG_MD=0
 if [ -d "$MAIN/config" ]; then
@@ -119,6 +122,21 @@ echo "tracked_dirty=$(git -C "$SB/hub" status --short | grep -v '^??' | wc -l | 
 SECRETS=$(find "$SB/hub/config" -maxdepth 1 \( -name '*.env' -o -name '*.yaml' \) 2>&1 | wc -l | tr -d ' ')
 echo "config_md_overlay=$CONFIG_MD  secrets_in_sandbox=$SECRETS  （后者须为 0）"
 [ "$SECRETS" -eq 0 ] || { echo "SELF CHECK FAILED：密钥文件进了沙箱" >&2; exit 1; }
+
+# I-12/D6（2026-12-07 评审）：叠加面凭据样式扫描——secrets_in_sandbox 只查 config/ 文件名，
+# 盖不住「本地侧产物里嵌着含密钥 URL」的形态（首案=运行账本/日快照 missing 原因串里的
+# EODHD api_token）。只报文件数、绝不回显命中内容；只扫叠加面（克隆侧 tests 夹具里有假钥匙
+# 串，会污染信号）。用户拍板「存量先不动」期间 >0 不拦建——写入端已脱敏，存量清理后应归零。
+CRED_SCAN=""
+for d in data hypothesis evidence output wiki workspace config; do
+  [ -d "$SB/hub/$d" ] && CRED_SCAN="$CRED_SCAN $SB/hub/$d"
+done
+CRED_FILES=0
+if [ -n "$CRED_SCAN" ]; then
+  # shellcheck disable=SC2086 — 沙箱路径自建无空格，按词展开即各目录一个参数
+  CRED_FILES=$(grep -rIlE '[?&][A-Za-z0-9_.-]*(api_?token|api_?key|token|secret|password|key|auth|credential)[A-Za-z0-9_.-]*=' $CRED_SCAN 2>/dev/null | wc -l | tr -d ' ')
+fi
+echo "dsstore_removed=$DSSTORE  credential_hits_in_overlay=$CRED_FILES  （后者只报数不拦建：存量先不动拍板；命中文件清单可用同款 grep 自查，不得整行摘录）"
 
 check_file() {
   # $1=相对路径

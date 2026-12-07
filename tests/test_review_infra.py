@@ -11,6 +11,8 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -63,6 +65,45 @@ class SandboxTests(unittest.TestCase):
         with contextlib.redirect_stdout(buffer):
             rc = SC.main([])
         self.assertEqual(rc, 0, buffer.getvalue())
+
+
+class GuardDisguiseTests(unittest.TestCase):
+    def test_guard_blocks_hostname_prefix_disguise(self) -> None:
+        """I-6：127.evil.com 不得借 startswith('127.') 过闸（子进程实跑，主进程不受护栏影响）。"""
+        probe = (
+            "import socket\n"
+            "try:\n"
+            "    socket.getaddrinfo('127.evil.com', 443)\n"
+            "except OSError as exc:\n"
+            "    print('DISGUISE_BLOCKED' if 'REVIEW_NONET' in str(exc) else 'WRONG_EXC')\n"
+            "else:\n"
+            "    print('DISGUISE_LEAKED')\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "probe_disguise.py"
+            script.write_text(probe, encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(script)],
+                env={**os.environ, "PYTHONPATH": str(INFRA / "guard"),
+                     "REVIEW_NONET_LOG": str(Path(tmp) / "nonet.log"),
+                     "PYTHONDONTWRITEBYTECODE": "1"},
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("DISGUISE_BLOCKED", proc.stdout, proc.stdout + proc.stderr)
+        self.assertNotIn("DISGUISE_LEAKED", proc.stdout)
+
+
+class VerdictTests(unittest.TestCase):
+    def test_skip_verdict_fails_when_sandbox_available(self) -> None:
+        """I-7：本机可跑（SANDBOX_AVAILABLE）时 SKIP 按 FAIL；环境真跑不了才是合法降级。"""
+        with_skip = [("沙箱实搭", True, "SKIP：Windows 或缺 bash/git"),
+                     ("护栏自检", True, "GUARD_SELFTEST PASS\nrc=0 …")]
+        all_pass = [("护栏自检", True, "GUARD_SELFTEST PASS"), ("沙箱实搭", True, "[OK] ①")]
+        self.assertTrue(SC._verdict(all_pass))
+        if SC.SANDBOX_AVAILABLE:
+            self.assertFalse(SC._verdict(with_skip))
+        else:
+            self.assertTrue(SC._verdict(with_skip))
 
 
 if __name__ == "__main__":

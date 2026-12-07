@@ -46,11 +46,19 @@ ok &= expect_blocked("connect 1.1.1.1:443", lambda: socket.create_connection(("1
 ok &= expect_blocked("getaddrinfo push2.eastmoney.com",
                      lambda: socket.getaddrinfo("push2.eastmoney.com", 443))
 ok &= expect_blocked("gethostbyname open.feishu.cn", lambda: socket.gethostbyname("open.feishu.cn"))
+ok &= expect_blocked("gethostbyname_ex open.feishu.cn", lambda: socket.gethostbyname_ex("open.feishu.cn"))
+ok &= expect_blocked("connect 93.184.216.34:80（IP 直连，不经 getaddrinfo）",
+                     lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(("93.184.216.34", 80)))
 ok &= expect_blocked("connect_ex 223.5.5.5:53",
                      lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect_ex(("223.5.5.5", 53)))
 ok &= expect_blocked("sendto 223.5.5.5:53 (UDP)",
                      lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("223.5.5.5", 53)))
 ok &= expect_blocked("gethostbyaddr 8.8.8.8", lambda: socket.gethostbyaddr("8.8.8.8"))
+# I-6：主机名借 "127." 前缀过闸的伪装形态——护栏必须按主机名拦，不做前缀放行
+ok &= expect_blocked("getaddrinfo 127.evil.com（I-6 前缀伪装形态）",
+                     lambda: socket.getaddrinfo("127.evil.com", 443))
+# A-I4②：getnameinfo（反向 DNS）同在拦截面
+ok &= expect_blocked("getnameinfo (8.8.8.8, 53)", lambda: socket.getnameinfo(("8.8.8.8", 53), 0))
 
 
 def loopback():

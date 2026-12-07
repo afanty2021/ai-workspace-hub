@@ -49,11 +49,18 @@ wc -l "$SB/nonet.log"               # 须为 0 行；非 0 = 有命令尝试过�
 ## 护栏覆盖面
 
 - **拦**：`connect` / `connect_ex` / `getaddrinfo` / `gethostbyname` / `gethostbyname_ex` / `gethostbyaddr` /
-  `sendto`，非回环且非 AF_UNIX 的一律抛 `OSError(REVIEW_NONET: ...)` 并往 `REVIEW_NONET_LOG` 记一行。
+  `sendto` / `getnameinfo`（反向解析也走 DNS，2026-12-07 A-I4② 入面），
+  非回环且非 AF_UNIX 的一律抛 `OSError(REVIEW_NONET: ...)` 并往 `REVIEW_NONET_LOG` 记一行。
   先判后连：拦截发生在真正发包之前。
-- **放行**：回环（`127.0.0.0/8`、`::1`、`localhost`、`None`、`0.0.0.0`、空串）与 AF_UNIX——
-  `tests/test_feishu_notify.py` 的本机 mock server 走 127.0.0.1。
-- **不拦**（任务书须另行禁止）：curl/wget 等子进程的外联、`sendmsg`、原始套接字。
+- **放行**：回环/未指定地址（`127.0.0.0/8`、`::1`、`::`、`0.0.0.0`、`None`、空串）、字面
+  `localhost` 与 AF_UNIX——`tests/test_feishu_notify.py` 的本机 mock server 走 127.0.0.1。
+  判定顺序是**先按 `ipaddress.ip_address` 解析再判回环**：解析不出 IP 的主机名一律拦——
+  `127.evil.com` 这类伪装主机名借 `startswith("127.")` 过闸的形态已被堵死（2026-12-07 I-6，
+  guard_selftest 有专门一发）。
+- **不拦**（任务书须另行禁止）：curl/wget 等子进程的外联、`sendmsg`、原始套接字、
+  **`import _socket` 直用 C 层类型**（`_socket.socket.connect` 仍是原始实现；包装只换
+  `socket.socket` 层——guard_selftest 首行恰好借这一点探测护栏是否加载，2026-12-07 A-I4①
+  定性为文档化限制而非继续包装）。
 - 入仓版相对 12-05 现场实战版（三席 `nonet.log` 均零行）的差异：新增 `sendto` 拦截与「未加载即退出」闸门，
   其余逻辑一致。
 
@@ -62,7 +69,12 @@ wc -l "$SB/nonet.log"               # 须为 0 行；非 0 = 有命令尝试过�
 - **内容**：主检出的本地克隆（HEAD=`--head`）+ gitignored 本地侧面——`data/ hypothesis/ evidence/ output/ wiki/ workspace/`
   整目录叠加，`config/` 只叠 `*.md`。目标目录在克隆里已存在时合并、不嵌套。
 - **密钥**：`config/*.env`、`config/*.yaml` 两条通路都不叠（`--overlay-dirty` 显式跳过，不依赖主检出
-  `.gitignore` 写全）；自检要求数量为 0，否则 `SELF CHECK FAILED`。
+  `.gitignore` 写全）；自检要求数量为 0，否则 `SELF CHECK FAILED`。「密钥零外泄」的说法据此收窄：
+  它只覆盖**密钥文件**——本地侧产物内嵌凭据串（如账本/日快照 missing 原因串里的含密钥 URL）是另一种形态。
+- **凭据样式扫描（2026-12-07 I-12/D6）**：叠加面六目录+`config/*.md` grep 凭据查询串样式，自检行
+  `credential_hits_in_overlay=<文件数>` 如实报数、只报数不回显内容；「存量先不动」拍板下 >0 不拦建
+  （写入端已脱敏，存量清理后应归零）。12-07 首测真实仓=19 个文件命中（运行账本+日快照存量）。
+- 叠加剔除 `.DS_Store`（自检行 `dsstore_removed`，A-M8）。
 - **推送态**：沙箱内 `origin` 指向主检出路径，沙箱里的 `origin/main` 不能用来判断是否已推送——
   推送态须在主检出用 SSH 直连核。
 - **`--overlay-dirty`**：把主检出未提交的改动（已跟踪文件的修改 + 未跟踪且未忽略的新文件）叠进去，
@@ -80,6 +92,7 @@ wc -l "$SB/nonet.log"               # 须为 0 行；非 0 = 有命令尝试过�
 ## 自检
 
 - 一键：`conda run -n Quant-3.11 python tools/review-infra/selfcheck.py`——五项，任一失败 exit 1。
-- 测试：`tests/test_review_infra.py` 6 例；CI 的 Windows 腿与缺 bash/git 的环境跳过沙箱项，护栏项照跑。
+- 测试：`tests/test_review_infra.py`；CI 的 Windows 腿与缺 bash/git 的环境跳过沙箱项，护栏项照跑；
+  本机可跑时沙箱项出现 SKIP 按 FAIL 计（2026-12-07 I-7，原实现 SKIP 计 PASS）。
 - 变异验证（2026-12-05，五发全红）：检测器 LEAK 路径、护栏抛错类型、护栏缺 `sendto` 包装、
   沙箱密钥跳过被删、变量未加花括号——任一弄坏，自检都必须报 FAIL。

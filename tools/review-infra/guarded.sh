@@ -16,7 +16,13 @@ usage() {
   exit "${1:-0}"
 }
 
-[ $# -ge 1 ] && [ "${1:-}" != "-h" ] && [ "${1:-}" != "--help" ] || usage 0
+# A-M9：无参属误用不是求助——rc=2；只有 -h/--help 才 rc=0（原实现无参也 exit 0，
+# 脚本链里 guarded.sh 空参被当成功，护栏没包上还照常往下走）
+if [ $# -lt 1 ]; then
+  usage 2
+elif [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  usage 0
+fi
 SB="$1"
 shift
 CWD=""
