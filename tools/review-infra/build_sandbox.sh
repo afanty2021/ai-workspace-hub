@@ -134,7 +134,9 @@ done
 CRED_FILES=0
 if [ -n "$CRED_SCAN" ]; then
   # shellcheck disable=SC2086 — 沙箱路径自建无空格，按词展开即各目录一个参数
-  CRED_FILES=$(grep -rIlE '[?&][A-Za-z0-9_.-]*(api_?token|api_?key|token|secret|password|key|auth|credential)[A-Za-z0-9_.-]*=' $CRED_SCAN 2>/dev/null | wc -l | tr -d ' ')
+  # 2026-12-07 复查 r2 M-2：去掉 2>/dev/null——grep 异常不得静默吞（零命中须自证纪律内化）；
+  # 扫描只报数不拦建，夹具端到端 credential_hits_in_overlay=1 为阳性对照。
+  CRED_FILES=$(grep -rIlE '[?&][A-Za-z0-9_.-]*(api_?token|api_?key|token|secret|password|key|auth|credential)[A-Za-z0-9_.-]*=' $CRED_SCAN | wc -l | tr -d ' ')
 fi
 echo "dsstore_removed=$DSSTORE  credential_hits_in_overlay=$CRED_FILES  （后者只报数不拦建：存量先不动拍板；命中文件清单可用同款 grep 自查，不得整行摘录）"
 
