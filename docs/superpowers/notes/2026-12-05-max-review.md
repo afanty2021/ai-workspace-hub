@@ -147,7 +147,7 @@ PyYAML 解析 concepts = 15 项；卡 :152 与 queue:390 写 14。成因：a0a16
 
 **拍板**（用户，2026-12-05）：D1 全修（12 Important + 19 Minor）；D2 修根把窗口口径钉进研究通路；D3 `efb90c8`/`d48cff1` 补 CHANGELOG 条目；D4 评审护栏与沙箱脚本收进 `tools/`。D5（提交）未点名——**本波零提交零推送**，入库面改动全部在工作树待点名。两处方法论定向按九节推荐执行：I-9 取 a（华工归因改「混合」并同步载体）、I-10 取 a（「自命中」改述「近邻触发」，原触发器保留待触发）。
 
-**入库面**：14 个已跟踪文件（`CHANGELOG.md`、`DATA-SOURCES.md`、`screen.md`、`research.md`、`first-research.md`、`system/templates/research-profile.md`、`system/templates/research-report.md`、`price_windows.py` 与其测试、三张 EXP 卡、`wiki/explorations/_index.md`、`workspace/research-profile.md`）+ 10 个新文件（本报、`valuation_percentile.py`、`tools/review-infra/` 6 件、两份新测试）。其余（两票报告、基线报告、华工报告、entity 三卡、queue、friction-log、active-context、p36 与复评报告）属 gitignore 本地侧。
+**入库面**：14 个已跟踪文件（2026-12-07 复核勘注：此数计至包⑥前；包⑥ 5724843 再入 AGENTS/CLAUDE/双模板 grep 句 4 件，终态 18）——（`CHANGELOG.md`、`DATA-SOURCES.md`、`screen.md`、`research.md`、`first-research.md`、`system/templates/research-profile.md`、`system/templates/research-report.md`、`price_windows.py` 与其测试、三张 EXP 卡、`wiki/explorations/_index.md`、`workspace/research-profile.md`）+ 10 个新文件（本报、`valuation_percentile.py`、`tools/review-infra/` 6 件、两份新测试）。其余（两票报告、基线报告、华工报告、entity 三卡、queue、friction-log、active-context、p36 与复评报告）属 gitignore 本地侧。
 
 **Important 逐条**：
 
