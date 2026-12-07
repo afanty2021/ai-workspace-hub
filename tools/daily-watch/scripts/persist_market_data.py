@@ -53,10 +53,17 @@ def save_daily_snapshot(snapshot: dict[str, Any], data_root: Path, today: str | 
     """
     day = today or _fetched_day(snapshot) or datetime.now().strftime("%Y-%m-%d")
     out = data_root / "market" / "daily" / f"{day}.json"
+    # I-12 写入端脱敏第二收口：meta 里降级清单的 reason 可能带整条含密钥 URL（run_archive
+    # _append_prepared 只管账本侧）。fail-closed：脱敏器拿不到就拒绝落盘，不静默写明文。
+    archive = _load_run_archive()
+    redact = getattr(archive, "redact_secrets", None)
+    if redact is None:
+        raise RuntimeError(
+            "run_archive.redact_secrets 不可用——拒绝把未脱敏快照落盘（2026-12-07 评审 I-12）")
     wrapper = {
         "schema_version": 1,
         "fetched_at": (snapshot.get("meta") or {}).get("fetched_at"),
-        "payload": snapshot,
+        "payload": redact(snapshot),
     }
     atomic_write_text(out, json.dumps(wrapper, ensure_ascii=False, indent=1))
     return out

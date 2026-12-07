@@ -47,6 +47,25 @@ class SnapshotTests(unittest.TestCase):
         payload = json.loads(path2.read_text(encoding="utf-8"))["payload"]
         self.assertEqual(payload["quotes"][0]["ticker"], "300476.SZ")
 
+    def test_snapshot_redacts_credential_params_in_meta_reason(self) -> None:
+        """I-12：快照 meta 降级 reason 带整条含密钥 URL → 落盘掩码、明文不在文件（假钥匙）。"""
+        fake = "https://eodhd.com/api/eod/MMM.US?api_token=FAKE0123456789AB&fmt=json"
+        snap = _snapshot([])
+        snap["meta"]["degradations"] = [{"ticker": "MMM.US", "source_tried": "eod",
+                                         "fallback": "none", "reason": f"eod failed: {fake}"}]
+        path = pmd.save_daily_snapshot(snap, self.root, today="2026-11-02")
+        text = path.read_text(encoding="utf-8")
+        self.assertNotIn("FAKE0123456789AB", text)  # 明文不落盘
+        self.assertIn("api_token=[REDACTED]", text)
+
+    def test_snapshot_refuses_to_persist_without_redactor(self) -> None:
+        """fail-closed：redact_secrets 拿不到就拒绝落盘，不静默写明文。"""
+        stub = type("NoRedactModule", (), {"redact_secrets": None})
+        with patch.object(pmd, "_load_run_archive", side_effect=lambda: stub()):
+            with self.assertRaises(RuntimeError):
+                pmd.save_daily_snapshot(_snapshot([]), self.root, today="2026-11-02")
+        self.assertFalse((self.root / "market" / "daily" / "2026-11-02.json").exists())
+
     def test_snapshot_filename_follows_payload_fetched_at(self) -> None:
         # Minor③：回填旧日期快照必须写旧日期文件——旧行为用墙钟命名，会把旧
         # payload 静默重写进当日快照（今天的 daily 文件被昨天的数据覆盖）

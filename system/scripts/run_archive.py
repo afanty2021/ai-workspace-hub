@@ -95,6 +95,36 @@ ACTIVITY_TYPES = ("data-close", "close", "abort")
 EVIDENCE_STATUS_FIELDS = ("review_status", "direction", "confidence")
 EVIDENCE_PLACEHOLDER = "pending"
 _STATUS_LINE_RE = re.compile(r"^(%s):" % "|".join(EVIDENCE_STATUS_FIELDS))
+# 查询串凭据参数写入端脱敏（2026-12-07 评审 I-12）：fetch_market_data 把
+# api_token/apikey/token 拼进请求 URL，requests 的 HTTPError 文案带整条 URL，
+# missing[].reason 等 free text 原样落账本/日快照 = 明文密钥落盘。收口两处：
+# ① _append_prepared（全部账本行的单一写入口，persist/batch_ledger/finance 钩子都过这里）；
+# ② persist_market_data.save_daily_snapshot（market/daily/<day>.json）。参数名含关键词
+# 即掩码、宁可误杀——只作用于落盘文本，不碰出站请求；存量已落盘行按拍板不动。
+_CREDENTIAL_PARAM_RE = re.compile(
+    r"([?&][A-Za-z0-9_.-]*?"
+    r"(?:api_?token|api_?key|token|secret|password|passwd|pwd|key|auth|credential)"
+    r"[A-Za-z0-9_.-]*=)"
+    r"([^&\s\"'<>]+)",
+    re.IGNORECASE,
+)
+REDACTED_PLACEHOLDER = "[REDACTED]"
+
+
+def redact_secrets(value):
+    """深遍历 str/dict/list/tuple，查询串凭据参数值统一掩码；其余类型原样返回。
+
+    保参数名只掩值（`?api_token=xx&fmt=json` → `?api_token=[REDACTED]&fmt=json`），
+    排障时仍能看出哪个参数泄的；值截断于 & / 空白 / 引号 / 尖括号。
+    """
+    if isinstance(value, str):
+        return _CREDENTIAL_PARAM_RE.sub(
+            lambda m: m.group(1) + REDACTED_PLACEHOLDER, value)
+    if isinstance(value, dict):
+        return {k: redact_secrets(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_secrets(v) for v in value]
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -200,7 +230,7 @@ def _append_prepared(data_root, prepare) -> None:
                 pass
         fh.seek(0)
         rows, raws = _parse_ledger_text(fh.read())
-        row = prepare(rows)
+        row = redact_secrets(prepare(rows))  # I-12：落盘前凭据参数掩码（fail-safe 无态纯函数）
         row["prev_sha256"] = hashlib.sha256(raws[-1].encode("utf-8")).hexdigest() if raws else None
         fh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 

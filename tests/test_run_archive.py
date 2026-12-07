@@ -792,3 +792,66 @@ def test_concurrent_appends_keep_chain_intact(data_root: Path) -> None:
     result = RA.verify_ledger(data_root, now=NOW + timedelta(hours=1))
     assert result["chain_breaks"] == []
     assert result["clean"] is True
+# ---------------------------------------------------------------------------
+# I-12 写入端脱敏（2026-12-07 评审）：查询串凭据参数落账本前统一掩码
+# （下列钥匙串均为假值；阳性对照由断言本身承担——明文先断言在场、再断言落盘不存在）
+# ---------------------------------------------------------------------------
+
+FAKE_EOD = "https://eodhd.com/api/eod/MMM.US?api_token=FAKE0123456789AB&fmt=json&period=d"
+FAKE_FMP = ("503 failure for https://financialmodelingprep.com/api/v3/quote/AAPL"
+            "?apikey=FAKEFMPKEY0123456789ABCDEF&fields=v")
+FAKE_FINN = "403 for https://finnhub.io/api/v1/quote?symbol=AAPL&token=FAKEFINNTOKEN01"
+
+
+def test_redact_secrets_masks_credential_query_params_only() -> None:
+    """凭据参数值掩码、参数名保留；非凭据查询串与非 URL 文本原样返回。"""
+    mixed = f"eod: {FAKE_EOD}; fmp: {FAKE_FMP}; finn: {FAKE_FINN}"
+    assert "FAKE0123456789AB" in mixed  # 阳性对照：假钥匙确在场
+    out = RA.redact_secrets(mixed)
+    for secret in ("FAKE0123456789AB", "FAKEFMPKEY0123456789ABCDEF", "FAKEFINNTOKEN01"):
+        assert secret not in out
+    for kept in ("api_token=[REDACTED]&fmt=json", "apikey=[REDACTED]&fields=v",
+                 "&token=[REDACTED]", "eod: https://", "403 for https://"):
+        assert kept in out
+    # 非凭据参数与普通文本不动
+    plain = "https://example.com/page?tab=1&sort=name; 403 Too Many Requests"
+    assert RA.redact_secrets(plain) == plain
+
+
+def test_redact_secrets_deep_walks_containers_keeps_scalars() -> None:
+    """dict/list/tuple 深遍历；None/int 等标量与键名原样；返回新容器不改入参。"""
+    payload = {
+        "missing": [{"item": "finance", "reason": FAKE_EOD},
+                    {"item": "x", "reason": "tushare returned no data"}],
+        "counts": [1, None, 2.5],
+        "nested": (FAKE_FINN,),
+    }
+    out = RA.redact_secrets(payload)
+    assert out["missing"][0]["reason"] == (
+        "https://eodhd.com/api/eod/MMM.US?api_token=[REDACTED]&fmt=json&period=d")
+    assert out["missing"][1]["reason"] == "tushare returned no data"
+    assert out["counts"] == [1, None, 2.5]
+    assert out["nested"][0].endswith("&token=[REDACTED]")
+    assert payload["missing"][0]["reason"] == FAKE_EOD  # 入参不被改写
+
+
+def test_data_close_missing_reason_redacted_on_disk(data_root: Path) -> None:
+    """端到端：data-close 的 missing[].reason 带整条含密钥 URL → 落盘行只含掩码，链与 verify 仍净。"""
+    run_id = RA.append_open(data_root, "watch", "2026-11-03", now=NOW)
+    RA.append_data_close(
+        data_root, run_id, [], ["mootdx"],
+        [{"ticker": "MMM.US", "source_tried": "eod", "fallback": "none",
+          "reason": f"eod fallback failed: {FAKE_EOD}"}])
+    raw = ledger_lines(data_root)[-1]
+    assert "FAKE0123456789AB" not in raw  # 明文钥匙不落盘
+    assert "api_token=[REDACTED]" in raw
+    assert RA.verify_ledger(data_root, now=LATER)["clean"] is True
+
+
+def test_abort_reason_redacted_on_disk(data_root: Path) -> None:
+    """abort / amend 的自由文本 reason 同过收口（CLI 人手粘贴报错文案同形态）。"""
+    run_id = RA.append_open(data_root, "watch", "2026-11-03", now=NOW)
+    RA.append_abort(data_root, run_id, f"手动中止：源报错 {FAKE_FMP}")
+    raw = ledger_lines(data_root)[-1]
+    assert "FAKEFMPKEY0123456789ABCDEF" not in raw
+    assert "apikey=[REDACTED]" in raw
