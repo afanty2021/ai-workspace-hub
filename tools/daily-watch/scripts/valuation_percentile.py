@@ -6,6 +6,8 @@
 本脚本把口径钉死并打印窗起点与 bar 数：
 
 - 分位 = 窗内 (s <= 当前值).mean()，含当日（当前值与自身比较必命中 1 根），与既有全史读数同口径。
+- 「最新值」带日期锚：末行该字段值缺失时回退到最近有值日，输出标 `值@日期` 并加提示行，
+  不静默冒充 as_of 当日读数（2026-12-07 评审 I-1）。
 - 「N 年窗」= **滚动窗**：trade_date ≥ as_of − N 个自然年（2/29 归 2/28），不是「自 N 年前年初起」。
 - 全史 = 序列全体；窗内无该字段数据 → None（显示「—」），不估算；上市晚导致窗覆盖不足 N 年时照算，
   但输出带「覆盖不足」标注，禁止当满窗读数转引。
@@ -82,6 +84,7 @@ def percentile_snap(
     """估值缓存行 → 最新值在 全史/滚动N年窗 的分位；窗口不足 → None。"""
     dated = sorted((row for row in rows if _norm_day(row.get("trade_date", ""))), key=lambda r: _norm_day(r["trade_date"]))
     if as_of:
+        as_of = _norm_day(as_of)  # A-M5：压缩式 20261203 归一成 ISO 再比（原样字符串比较会漏筛）
         dated = [row for row in dated if _norm_day(row["trade_date"]) <= as_of]
     if not dated:
         return {"requested_as_of": as_of or "", "as_of": None, "last_close": None, "fields": {}}
@@ -96,7 +99,13 @@ def percentile_snap(
     for field in fields:
         valued = [( _norm_day(row["trade_date"]), _value(row, field)) for row in dated]
         valued = [(day, value) for day, value in valued if value is not None]
-        item: dict[str, Any] = {"last": valued[-1][1] if valued else None, "full": None, "windows": {}}
+        # I-1：last 必须带 last_date 日期锚——末行该字段缺失时 valued[-1] 是最近有值日，
+        # 不标日期就会冒充 as_of 当日读数
+        item: dict[str, Any] = {
+            "last": valued[-1][1] if valued else None,
+            "last_date": valued[-1][0] if valued else None,
+            "full": None, "windows": {},
+        }
         if valued:
             current = valued[-1][1]
             item["full"] = {"pct": sum(1 for _, v in valued if v <= current) / len(valued), "bars": len(valued)}
@@ -126,6 +135,7 @@ def _pct_cell(item: dict[str, Any] | None) -> str:
 def format_markdown(ticker: str, snap: dict[str, Any]) -> str:
     if snap["as_of"] is None:
         return f"### {ticker}：无可用估值行（as_of={snap['requested_as_of'] or '缓存末'}）"
+    labels = {"pe_ttm": "PE (TTM)", "pb": "PB", "total_mv": "总市值"}
     windows = sorted({int(w) for item in snap["fields"].values() for w in item["windows"]}, reverse=True)
     lines = [
         f"### {ticker} 估值分位（截至 {snap['as_of']}，收 {snap['last_close']}；滚动窗，非「N 年前年初起」）",
@@ -136,13 +146,25 @@ def format_markdown(ticker: str, snap: dict[str, Any]) -> str:
     for field in snap["fields"]:
         item = snap["fields"][field]
         last = item["last"]
-        label = {"pe_ttm": "PE (TTM)", "pb": "PB", "total_mv": "总市值"}.get(field, field)
+        label = labels.get(field, field)
         shown = "—"
         if last is not None:
             shown = f"{last / 1e4:.2f} 亿" if field == "total_mv" else f"{last:.2f}"
+            if item.get("last_date") and item["last_date"] != snap["as_of"]:
+                shown += f"@{item['last_date']}"  # I-1：非 as_of 当日的值必须露日期
         full = f"{item['full']['pct'] * 100:.1f}%（{item['full']['bars']} 根）" if item["full"] else "—"
         cells = [_pct_cell(item["windows"].get(w)) for w in windows]
         lines.append(f"| {label} | {shown} | {full} | " + " | ".join(cells) + " |")
+    stale = [
+        f"{labels.get(field, field)}@{snap['fields'][field]['last_date']}"
+        for field in snap["fields"]
+        if snap["fields"][field].get("last_date")
+        and snap["fields"][field]["last_date"] != snap["as_of"]
+    ]
+    if stale:
+        lines.append("")
+        lines.append(f"> 注意：以下指标最新值非截至 {snap['as_of']}（该日值缺失，取最近有值日）："
+                     + "、".join(stale))
     return "\n".join(lines)
 
 
@@ -159,9 +181,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="输出原始读数 JSON")
     parser.add_argument("--data-root", help="数据根目录（缺省自动解析 <workspace>/data）")
     args = parser.parse_args(argv)
-    windows = tuple(int(part) for part in args.windows.split(",") if part.strip())
-    if not windows:
-        raise SystemExit("ERROR: --windows 不能为空")
+    try:  # A-M4：非整数项给硬错信息，不抛裸 traceback
+        windows = tuple(int(part) for part in args.windows.split(",") if part.strip())
+    except ValueError:
+        raise SystemExit(f"ERROR: --windows 含非整数项：{args.windows!r}（如 3,5）") from None
+    if not windows or any(w <= 0 for w in windows):
+        raise SystemExit("ERROR: --windows 须为正整数逗号列表（如 3,5），不能为空或含 0/负数")
+    if args.as_of:  # A-M5：非法日期硬错，不静默按字符串比较漏筛
+        normalized = _norm_day(args.as_of)
+        try:
+            date.fromisoformat(normalized)
+        except ValueError:
+            raise SystemExit(
+                f"ERROR: --as-of 非法日期：{args.as_of!r}（YYYY-MM-DD 或 YYYYMMDD）") from None
+        args.as_of = normalized
     if args.csv:
         path = Path(args.csv)
     else:

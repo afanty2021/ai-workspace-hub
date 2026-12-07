@@ -84,6 +84,16 @@ class PercentileTests(unittest.TestCase):
         self.assertEqual(cut["fields"]["pe_ttm"]["last"], 20.0)
         self.assertIsNone(VP.percentile_snap(rows, windows=(3,), as_of="2020-01-01")["as_of"])
 
+    def test_stale_last_value_carries_date_anchor(self) -> None:
+        # I-1：末行该字段缺失 → last 回退最近有值日且带 last_date，不冒充 as_of 当日读数
+        rows = _rows(["2026-12-03", "2026-12-04"], [40.0, 1.0])
+        rows[-1]["pe_ttm"] = None  # 末行 PE 缺（pb 等其余字段仍有值）
+        snap = VP.percentile_snap(rows, windows=(3,))
+        item = snap["fields"]["pe_ttm"]
+        self.assertEqual(item["last"], 40.0)
+        self.assertEqual(item["last_date"], "2026-12-03")
+        self.assertEqual(snap["as_of"], "2026-12-04")
+
     def test_missing_field_column_yields_none(self) -> None:
         rows = [{k: v for k, v in row.items() if k != "pb"} for row in _rows(["2026-12-04"], [10.0])]
         snap = VP.percentile_snap(rows, windows=(3,))
@@ -141,6 +151,40 @@ class CliTests(unittest.TestCase):
             VP.main(["002371.SZ", "--data-root", str(self.root), "--json", "--windows", "3"])
         snap = json.loads(out.getvalue())
         self.assertEqual(snap["fields"]["pe_ttm"]["windows"]["3"]["start_date"], "2023-12-04")
+
+    def test_markdown_anchors_stale_last_value_and_json_exposes_last_date(self) -> None:
+        # I-1：陈旧最新值在 markdown 标 值@日期 + 尾部提示行；JSON 带 last_date
+        dates = ["2026-12-03", "2026-12-04"]
+        rows = _rows(dates, [40.0, 1.0])
+        rows[-1]["pe_ttm"] = None
+        self._write("market/valuation/002371.SZ.csv", rows)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = VP.main(["002371.SZ", "--data-root", str(self.root)])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("| PE (TTM) | 40.00@2026-12-03 |", text)
+        self.assertIn("非截至 2026-12-04", text)
+        self.assertIn("PE (TTM)@2026-12-03", text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            VP.main(["002371.SZ", "--data-root", str(self.root), "--json"])
+        snap = json.loads(out.getvalue())
+        self.assertEqual(snap["fields"]["pe_ttm"]["last_date"], "2026-12-03")
+        self.assertEqual(snap["as_of"], "2026-12-04")
+
+    def test_invalid_as_of_is_hard_error_and_compact_accepted(self) -> None:
+        # A-M5：非法日期硬错；压缩式 YYYYMMDD 归一生效并真实截断序列
+        dates = ["2026-12-03", "2026-12-04"]
+        self._write("market/valuation/002371.SZ.csv", _rows(dates, [40.0, 41.0]))
+        with self.assertRaises(SystemExit) as cm:
+            VP.main(["002371.SZ", "--data-root", str(self.root), "--as-of", "2026-13-40"])
+        self.assertIn("非法日期", str(cm.exception.code))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = VP.main(["002371.SZ", "--data-root", str(self.root), "--as-of", "20261203"])
+        self.assertEqual(code, 0)
+        self.assertIn("截至 2026-12-03", out.getvalue())  # 12-04 行被滤掉
 
     def _write(self, rel: str, rows: list[dict]) -> None:
         path = self.root / rel
