@@ -91,12 +91,15 @@ def read_cache(csv_path: Path) -> list[dict[str, Any]]:
 
 
 def merge_rows(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """按压缩式 trade_date 去重（新值覆盖旧值）并按日期排序。"""
+    """按压缩式 trade_date 去重（新值覆盖旧值）并按日期排序；旧行 trade_date 一并归一压缩式
+    （2026-12-07 复查 r2 M-4：存量 ISO 行增量合并后文件内不再双形态并存）。"""
     by_day: dict[str, dict[str, Any]] = {}
-    for row in old:
-        by_day[compact_day(row.get("trade_date", ""))] = dict(row)
-    for row in new:
-        by_day[compact_day(row.get("trade_date", ""))] = dict(row)
+    for row in (*old, *new):
+        canon = dict(row)
+        day = compact_day(canon.get("trade_date", ""))
+        if day:
+            canon["trade_date"] = day
+        by_day[day] = canon
     return [by_day[day] for day in sorted(by_day)]
 
 
@@ -130,7 +133,7 @@ def next_day(day: str) -> str:
 
 def build(ticker: str, data_root: Path, end: str, force: bool = False,
           start_override: str | None = None, client: Any | None = None) -> dict[str, Any]:
-    """单票拉取+合并+落盘；返回统计（首末日期、总行数、本次新增行数）。client 可注入（测试用）。"""
+    """单票拉取+合并+落盘；返回统计（首末日期、总行数、本次新增/刷新行数）。client 可注入（测试用）。"""
     csv_path = data_root / "market" / "valuation" / f"{ticker}.csv"
     old = [] if force else read_cache(csv_path)
     if old:
@@ -140,7 +143,7 @@ def build(ticker: str, data_root: Path, end: str, force: bool = False,
         last_day = ""
         start = start_override or HISTORY_START
     if start > end:
-        return {"ticker": ticker, "path": csv_path, "rows": len(old), "added": 0,
+        return {"ticker": ticker, "path": csv_path, "rows": len(old), "added": 0, "refreshed": 0,
                 "first": min((compact_day(r.get("trade_date", "")) for r in old), default=""),
                 "last": last_day, "note": "缓存已到 --end，无新增"}
     if client is None:
@@ -149,12 +152,16 @@ def build(ticker: str, data_root: Path, end: str, force: bool = False,
         client = tushare.pro_api(load_token())
     fresh = fetch_chunks(client, ticker, start, end)
     merged = merge_rows(old, fresh)
-    added = len(merged) - len(old)
+    old_days = {compact_day(r.get("trade_date", "")) for r in old}
+    fresh_days = {compact_day(r.get("trade_date", "")) for r in fresh}
+    added = len({compact_day(r.get("trade_date", "")) for r in merged}) - len(old_days)
+    refreshed = len(old_days & fresh_days)  # 同日刷值（复查 r2 M-4：不计入新增）
     lines = [",".join(HEADER)]
     lines += [",".join(_clean(row.get(k)) for k in HEADER) for row in merged]
     atomic_write_text(csv_path, "\n".join(lines) + "\n")
     days = [compact_day(row.get("trade_date", "")) for row in merged]
     return {"ticker": ticker, "path": csv_path, "rows": len(merged), "added": added,
+            "refreshed": refreshed,
             "first": days[0] if days else "", "last": days[-1] if days else "",
             "note": "" if fresh else "本次窗口无新数据"}
 
@@ -186,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         stats = build(ticker, root, end, force=args.force, start_override=args.start, client=client)
         note = f"（{stats['note']}）" if stats["note"] else ""
         print(f"OK {stats['ticker']}：{stats['first']}~{stats['last']} 共 {stats['rows']} 行"
-              f"，本次新增 {stats['added']}{note} → {stats['path']}")
+              f"，本次新增 {stats['added']}，刷新 {stats['refreshed']}{note} → {stats['path']}")
     return 0
 
 

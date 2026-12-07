@@ -87,6 +87,13 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(len(merged), 1)  # 两种写法是同一天，不产生影子行
         self.assertEqual(merged[0]["trade_date"], "20261204")
 
+    def test_legacy_iso_rows_normalized_on_merge(self) -> None:
+        # 复查 r2 M-4：存量 ISO 行合并后 trade_date 归一压缩式，文件内单形态
+        merged = BVC.merge_rows(
+            [_rec("2026-12-03", 9.0), _rec("2026-12-04", 10.0)], [_rec("20261205", 11.0)])
+        self.assertEqual([r["trade_date"] for r in merged],
+                         ["20261203", "20261204", "20261205"])
+
     def test_clean_maps_nan_and_none_to_empty(self) -> None:
         nan = float("nan")
         self.assertEqual(BVC._clean(nan), "")
@@ -132,6 +139,22 @@ class BuildTests(unittest.TestCase):
         rows = VP.load_rows(csv_path)
         self.assertEqual([r["pe_ttm"] for r in rows], ["9.0", "40.0"])  # 旧 12-03 行不被覆盖
 
+    def test_added_and_refreshed_counted_separately(self) -> None:
+        # 复查 r2 M-4：同日刷值计 refreshed、不并入 added
+        csv_path = self.root / "market" / "valuation" / "000000.SZ.csv"
+        csv_path.parent.mkdir(parents=True)
+        csv_path.write_text(
+            "ts_code,trade_date,close,total_mv,pb,pe_ttm\n"
+            "000000.SZ,20261203,99.0,9000.0,10.0,9.0\n", encoding="utf-8")
+
+        def respond(a: str, b: str) -> list[dict]:
+            return [_rec("20261203", 9.5), _rec("20261204", 40.0)]  # 12-03 刷值 + 12-04 新增
+
+        stats = BVC.build("000000.SZ", self.root, "20261204", client=self._client(respond))
+        self.assertEqual((stats["added"], stats["refreshed"]), (1, 1))
+        rows = VP.load_rows(csv_path)
+        self.assertEqual([r["pe_ttm"] for r in rows], ["9.5", "40.0"])  # 刷值与新增都落盘
+
     def test_cache_already_current_skips_fetch(self) -> None:
         csv_path = self.root / "market" / "valuation" / "000000.SZ.csv"
         csv_path.parent.mkdir(parents=True)
@@ -141,6 +164,7 @@ class BuildTests(unittest.TestCase):
         client = self._client(lambda a, b: self.fail("已到 end 不应发请求"))
         stats = BVC.build("000000.SZ", self.root, "20261204", client=client)
         self.assertEqual(stats["added"], 0)
+        self.assertEqual(stats["refreshed"], 0)  # 复查 r2 M-4：早退分支统计形状齐全
         self.assertIn("无新增", stats["note"])
 
     def test_force_ignores_cache_and_uses_start_override(self) -> None:

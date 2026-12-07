@@ -207,7 +207,9 @@ def _verdict(results: list[tuple[str, bool, str]]) -> bool:
     SKIP 只在环境真跑不了（Windows 缺 bash/git）时是合法降级；沙箱项在 macOS/Linux 必须
     实跑，凡出现 SKIP 即红。原实现 SKIP 计 PASS，护栏自检"全绿"可能零沙箱检查。
     """
-    skipped = [label for label, _passed, detail in results if "SKIP" in detail]
+    # 复查 r2 M-6：startswith 精确匹配（生产点=check_sandbox 行首 "SKIP：…"）——
+    # detail 文案中途含 "SKIP" 字样不再误判成跳过。
+    skipped = [label for label, _passed, detail in results if detail.startswith("SKIP")]
     if skipped and SANDBOX_AVAILABLE:
         print(f"SKIP 计 FAIL（I-7）：本机可跑却跳过 {len(skipped)} 项 → {skipped}")
         return False

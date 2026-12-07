@@ -105,6 +105,11 @@ class VerdictTests(unittest.TestCase):
         else:
             self.assertTrue(SC._verdict(with_skip))
 
+    def test_skip_marker_requires_leading_match(self) -> None:
+        """复查 r2 M-6：SKIP 判据=startswith——文案中途含 SKIP 字样不算跳过（旧子串行为误判 FAIL）。"""
+        mentions_skip = [("护栏自检", True, "GUARD_SELFTEST PASS（未触发 SKIP 降级）")]
+        self.assertTrue(SC._verdict(mentions_skip))
+
 
 if __name__ == "__main__":
     unittest.main()
