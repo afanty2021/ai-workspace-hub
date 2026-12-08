@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### 新增
+- **整枝合并上游 `upstream/main`（`e01a41a..ec8807a`，含 `v0.9.0` / `v1.0.0` 共 13 笔）**：引入五页本地只读看板 `hub-ui/`、一键安装（`install.sh`/`install.ps1`/`install.bat`）与双击启动（`hub.command`/`hub.sh`/`hub.bat`）、`--starter` 入门配置与示例（`examples/starter/`）、AI Signal 接线（`system/skills/ai-signal.md`、`system/integrations/ai-signal.md`）、`upgrade_workspace.py` 排除独立子仓库（`tools/value-reversion`、`tools/ai-signal`）、`object-model.md` 关联字段与公司视图规则，以及日报配置/股票池 Windows 编码容错（`workspace_paths.read_user_text`，GBK/UTF-16/UTF-8-BOM）；解决 4 份入口文档（`AGENTS.md`/`CLAUDE.md` 及 `system/templates/` 镜像）「核心路由」表冲突（同时保留 `AI 一线日报` 与本地 `data/` 持久化钩子行），修正 `CHANGELOG.md` 分节结构（恢复顶部 `## Unreleased` 承载本仓未发布条目，保留上游 `1.0.0`/`0.9.0` 正式节）。
 - **12-05 max 评审报告入库（`docs/superpowers/notes/2026-12-05-max-review.md`；评审范围 `a0a16a9..d48cff1` 四笔+当日本地侧，三席串行+协调者逐条回源，定稿 0 Critical/12 Important/19 Minor——With fixes；修复波包①~⑥ 同波入库）**：处置回填见报告十一节，八节三项一手源复核（中微 Q3 单季研发资本化率口径混用勘正／研报转引族 16 行回源／回购上限 433.04 精确复现）见十二节；报告/entity/queue/friction-log 中属 gitignore 本地侧的载体不随笔。
 - **12-05 max 评审修复波包⑥ 协议四处同源补一句（Q-20261205-07，同日用户拍板采纳；AGENTS.md、CLAUDE.md 与双模板逐字节一致）**：「核查两条硬规则①」补「会话 `grep` 是带 `--ignore-files` 的 ugrep 包装，自仓根递归时静默跳过 gitignored 本地侧；扫全仓或本地侧一律用 `/usr/bin/grep`，阳性对照串须取已知落在本地侧的值」（`rg`／`git grep` 同族；触发条件=递归起点在 `.gitignore` 所在目录或其上级，落笔前现场复验自仓根会话 grep 1 vs `/usr/bin/grep` 6；首案=修复波收尾自仓根扫 R1 的「458.71」返回空；grep 静默漏扫族第 3 次，三案三个机制）。
 - **12-05 max 评审修复波包⑤ 研究通路两条硬规则纪律（Q-20261205-08，同日用户追认；八节三项一手源复核后按「同坑第 2 次必须修根」补）**：模板「关键证据」新增「派生指标同口径纪律」（手算派生指标同族第 3 次：11-07 金辰舍入差分→11-11 源杰单季÷累计→12-05 中微 Q3 单季研发资本化率「9M 代理口径−1H 公司口径」把约 37%~39% 推到 42.7%；条文=相加减的两个数、相除的分子分母须同口径同期，以报表科目代理披露口径先核基期两口径是否相等，不等的禁止跨口径相减、只给区间并标「代理上界/下界」，披露了单季值/同口径值的直接用，entity/profile 落卡不在卡内另行手算）与「研报与新闻转引纪律」（数字转引族第 5 类：研报版本过时／出处并置／二手金额，前四类=汇总误读/舍入差分/单季混用/跨文件漂移；条文=带机构+研报日期、落笔前核该机构最新一版、已被替代的旧版只作历史对照、同机构不同报告分列出处、定位不到原文的金额标「二手·未回源」不进「多口径咬合」论证），`research.md`/`first-research.md` 两条研究通路各加指针。friction-log 同日三条属 gitignore 本地侧，不随笔。
@@ -109,6 +110,44 @@
 - 仓库不再跟踪 `workspace/meta/active-context.md` 与 `friction-log.md` 实例文件（已加入 .gitignore）：本仓库原地使用 Hub 产生的个人条目不再进入公开仓库历史，模板仍由 `system/templates/` 提供，新工作区由安装器重建。
 - 评审修复：腾讯 / 新浪行情端点从明文 HTTP 改为 HTTPS；`build_quote_record` 把 `YYYYMMDD` 形式的 tradeDate 统一归一为 ISO 格式（tushare / 腾讯原始口径混排曾并存）；东财请求去掉未使用的 f58 字段；新浪涨跌额按 Nasdaq 源惯例 round 到 6 位；AGENTS.md / CLAUDE.md 数据源表补东财 / 腾讯 / 新浪行。
 - `check_setup.py --init` 初始化股票池改用空模板，与安装器统一：新工作区不再被种入美股演示股票（AAPL/MSFT/NVDA 等），避免用户直接追加时把演示股混进日报；新增回归测试守住该边界。
+
+## 1.0.0 - 2026-12-08
+
+> 第一个面向新手的正式版：一条命令装好，装完就有能看的例子。
+
+### 新增
+
+- 一键安装：`install.sh`（Mac/Linux，`curl … | bash`）、`install.ps1` / `install.bat`（Windows）。下载程序、建工作区、工作区里建 `.venv` 装依赖、装 AI Signal 和策略可视化、构建看板。国内下载有重试和镜像（git → 压缩包，pip 清华源，npm npmmirror）。Mac 自带 Python 3.9 不够时，会找 python.org、Homebrew、uv 装的新版本，有 uv 时自动装 3.12。
+- 双击打开看板：`hub.command` / `hub.sh` / `hub.bat`，自动连上一键安装记下的工作区（`.hub-workspace`）。已经开着就只打开浏览器；开着的看板读的是别的工作区、或 3000 端口被别的程序占着时，说清楚怎么办。
+- 入门配置（安装器 `--starter`，一键安装默认开）：A 股 7 只、港股 4 只、美股 6 只的入门股票池；宁德时代完整例子（研究 R20261208-90、假设 H0、四条证据，`examples/starter/`）；一份 AI 一线日报示例（12 期播客、7 条推文、2 篇官方博客，用 12-08 实际取到的数据写），看板「阅读」页装完就能看到；一个播客进 wiki 的示例（pod2wiki 的虚构逐字稿经播客流程处理：原文、中文摘要、概念页）；宁德时代 wiki 公司档案。
+- AI Signal 接入：`system/integrations/ai-signal.md`、`system/skills/ai-signal.md`，日报写 `output/ai-signal/`，看板「阅读」页显示为「AI 信号」。升级工作区时不碰 `tools/ai-signal/`。
+- 看板「设置」页加新手手册：四步上手、每页干什么、常用的话一键复制、出问题怎么办。没有自己的假设时默认展开。
+
+### 修复
+
+- 日报脚本（行情、日报生成、配置检查）读股票池、`daily-watchlist.yaml`、`.env` 时，文件被记事本存成 GBK、UTF-16 或带 BOM 的 UTF-8 也能读；读不出来时给中文提示。`workspace_doctor.py` 等 system 脚本仍只认 UTF-8。
+- 一键安装 CI：Ubuntu、macOS、Windows 各从头装一遍；Windows 还检查双击 `hub.bat` 能打开看板、连上装好的工作区。
+
+## 0.9.0 - 2026-12-07
+
+### 新增
+
+- 本地 UI 改成五个页面（总览、信号、市场、阅读、设置），视觉由 Gemini 重新设计，配色与 ah-value-reversion 一致，支持深色和手机底部导航；材料在「阅读」页内直接阅读。
+- 研究、假设、证据、持仓按顶部关联字段连起来（`linked_entities` / `linked_hypotheses` / `linked_research`，持仓表 `hypothesis_id`），规则写进 `system/integrations/object-model.md`「关联字段」「公司视图和信号」。股票代码不同写法算同一只（`0700.HK` / `00700.HK`，`600104.SH` / `600104.SS`）。
+- 点开一只股票是「公司视图」：持仓和依据的假设、价值回归排名、挂了这家公司的假设（带确定性，下调会标出）、研究、证据。确定性只认假设顶部 `certainty`，变化取自「确定性变化日志」最后两行。持仓页每笔持仓显示所依据假设的确定性。
+- 信号页每行可点开公司视图；「研究这只」复制一段研究指令给 AI，不直接写文件。
+- 「信号」页接入 [策略可视化（ah-value-reversion）](https://github.com/Benboerba620/ah-value-reversion) 价值回归结果（漏斗、PE 对 ROIC 散点图、结果表，标出持仓和关注里的股票）；`INSTALL-FOR-AI.md` 新增 Step 6.5，可选把它装进工作区 `tools/value-reversion/`，已有安装用 `HUB_AVR_DIR` 指过去。
+- 可选本地只读 UI：总览、行情、材料与设置；展示行情周期、历史走势、持仓、日期和来源，支持材料分类搜索与 Markdown 正文阅读。
+- 点开标的查看重点关联材料及可展开的正文提及，展示匹配依据；阅读器支持工作区内图片、Markdown 相对链接和返回上一篇。
+- UI 开发与构建预览共用本地接口，附带独立虚构样例、锁定依赖、接口测试和 Ubuntu / Windows CI。
+- 移除研究启动、复制执行指令、Agent 执行中心和交易复盘写入接口；文档读取校验真实路径，拒绝越界和跨来源请求。Cockpit 需显式启用，仅取已有行情和材料。
+
+### 安全
+
+- hub-ui 依赖升级（vite 8.4.1、shadcn 4.24.1、oxfmt 0.81.0），`npm audit` 从 8 个高危、4 个严重降到 0。
+
+### 改进
+
 - 日报保留行情来源、交易日和抓取时间，区分财报未配置、获取失败和成功但无事件，标明宏观与行情覆盖缺口。
 - 播客新增 `--agent-handoff`，准备原文、待处理页面和持久队列，由当前 Agent 完成摘要，不要求独立模型 Key。
 - 文档链接检查排除第三方依赖及构建目录，避免本地 UI 原型干扰测试。

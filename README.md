@@ -11,7 +11,7 @@
 [![GitHub stars](https://img.shields.io/github/stars/Benboerba620/ai-workspace-hub?style=social)](https://github.com/Benboerba620/ai-workspace-hub/stargazers)
 [![License](https://img.shields.io/github/license/Benboerba620/ai-workspace-hub)](LICENSE)
 
-[30 秒上手](#-30-秒上手) · [六大能力](#-六大能力) · [免费数据源](DATA-SOURCES.md) · [第一周怎么用](#-第一周怎么用) · [故障排查](TROUBLESHOOTING.md)
+[30 秒上手](#-30-秒上手) · [六大能力](#-六大能力) · [本地 UI](hub-ui/README.md) · [免费数据源](DATA-SOURCES.md) · [第一周怎么用](#-第一周怎么用) · [故障排查](TROUBLESHOOTING.md)
 
 ![完整流程演示：一句话安装 → Core Mode READY → 首次股票研究 → 研究偏好 → 主题假设 → 日报跟踪](docs/demo.gif)
 
@@ -21,7 +21,11 @@
 
 ---
 
-> **最近更新（2026-09-30）**：当前 Agent 可直接完成材料摘要与标签；日报显示数据来源、日期和缺失状态；安装附带免费数据源指南，daily-watch 与 podcast 均已内置。
+> **最近更新（v1.0.0，2026-12-08）**：新增一键安装（Mac/Linux 一条命令，Windows 双击 `install.bat`），装完直接带入门配置：A 股、港股、美股 17 只的股票池，宁德时代的完整研究例子（研究 + 假设 + 证据），AI 一线日报和播客进 wiki 的示例，默认接入 [AI Signal](https://github.com/Benboerba620/ai-signal)（AI 一线人物的播客、推文、官方博客）和 [策略可视化](https://github.com/Benboerba620/visual-stock)；双击 `hub.command` / `hub.bat` 打开看板，「设置」页有新手手册。
+>
+> **2026-12-07**：本地 UI 改成五个页面（总览、信号、市场、阅读、设置），重新设计；「信号」页接入 A/H 股价值回归筛选结果；点开一只股票能看到持仓、所依据的假设和确定性（下调会标出）、研究和证据。
+>
+> **2026-09-30**：新增可选本地 UI，集中看盘与阅读输出材料，支持行情周期、持仓、标的关联材料和正文图片阅读；当前 Agent 可直接完成材料摘要与标签；日报显示数据来源、日期和缺失状态；安装附带免费数据源指南，daily-watch 与 podcast 均已内置。
 
 > 对话很聪明，但工作流没有记忆；今天做完，明天又从头解释。
 
@@ -31,7 +35,54 @@ AI Workspace Hub 解决这个问题。六大能力开箱即用——**核心工�
 
 ---
 
+## 可选本地 UI / Optional local UI
+
+想用网页查看工作区，在本仓库的 `hub-ui` 目录运行：
+
+```bash
+npm ci
+npm run build
+npm start
+```
+
+需要 Node.js 22.18+。打开 <http://127.0.0.1:3000/>，先体验虚构样例，再到“设置”连接已安装的 Hub 工作区。用一键安装的，直接双击 `hub.command` / `hub.bat`，它会自动连上你的工作区。原有 Agent 工作流继续可用。
+
+Optional local browser UI: view market snapshots and holdings, search generated reports, and read research or podcast materials. The bundled demo is fictional. Node.js 22.18+ is required; this UI runs locally and does not provide public hosting or embedded agent chat. See [UI setup and boundaries](hub-ui/README.md).
+
 ## ⚡ 30 秒上手
+
+### 方式一：一键安装（推荐新手）
+
+Mac / Linux，打开「终端」粘贴：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Benboerba620/ai-workspace-hub/main/install.sh | bash
+```
+
+Windows，打开 PowerShell 粘贴（或下载 ZIP 解压后双击 `install.bat`）：
+
+```powershell
+irm https://raw.githubusercontent.com/Benboerba620/ai-workspace-hub/main/install.ps1 | iex
+```
+
+装完当前文件夹里有两个文件夹：
+
+| 文件夹 | 是什么 | 以后怎么用 |
+|---|---|---|
+| `ai-workspace-hub/` | 程序 | 双击 `hub.command`（Windows：`hub.bat`）打开看板 |
+| `my-ai-workspace/` | 你的工作区 | 在这里打开你的 AI，先说「看看现在该做什么」 |
+
+工作区里已经有入门配置，可以直接参考：
+
+- **股票池**：`config/daily-watchlist-watchlist.md`，A 股 7 只、港股 4 只、美股 6 只。美股行情不用 key；A 股、港股要填 Tushare token。
+- **一个完整例子**：宁德时代。一份研究（`output/research/`）、一条假设 H0（确定性 55%）、四条证据（`evidence/`），三者靠文件顶部的 `linked_*` 字段连在一起；wiki 里还有它的公司档案（`wiki/entities/300750.SZ.md`）。看完可以删。
+- **AI Signal**：`tools/ai-signal/`。跟 AI 说「生成今天的 AI 一线日报」，日报写进 `output/ai-signal/`，不用 key。附带一份 2026-12-08 的示例日报（播客、推文、官方博客），看板「阅读」页能直接看。
+- **播客**：`config/pod2wiki.config.yaml` 是一份 AI 投资方向的播客清单（Dwarkesh、Lex Fridman、Latent Space、SemiAnalysis 等），跟 AI 说「扫播客」。附带一个播客进 wiki 的示例：原文（`wiki/raw/podcasts/`）、中文摘要（`wiki/sources/`）和概念页（`wiki/concepts/`），原文是 pod2wiki 仓库里的虚构示例逐字稿。
+- **策略可视化**：`tools/value-reversion/`，自带 350 只 A/H 股的数据快照，看板「信号」页直接有结果。
+
+需要 Python 3.10+（Mac 自带的 3.9 不够，脚本会找 python.org、Homebrew 或 uv 装的新版本）；看板需要 Node.js 22.18+，没有的话其他部分照装，装好 Node 后再运行一次安装脚本。
+
+### 方式二：让 AI 按协议安装
 
 把下面这句话发给你的 AI agent（Codex / Claude Code / Cursor / Cline）：
 
@@ -197,7 +248,7 @@ wiki 变大后也不会每次全量加载。每次研究先运行 Research Prefl
 
 **适合**：投资研究员、个人投资者、内容创作者、AI power user、Markdown / Obsidian 用户、想做长期项目而不是一次性对话的人。
 
-**不适合**：想要 GUI 应用、自动交易系统，或不愿意用 Markdown 管理知识的人。
+**不适合**：需要云端多用户应用、自动交易系统，或不愿意用 Markdown 管理知识的人。
 
 ---
 
@@ -280,6 +331,9 @@ Python 工具需要 3.10+。**Windows 用户**用 `python` 代替 `python3`，�
 
 **Q：安装 Hub 后，还要单独安装 daily-watchlist 或 pod2wiki 吗？**
 不需要。两套工具及其配置模板已经包含在 `tools/daily-watch/` 和 `tools/podcast/`；你只需要按用途安装可选依赖，并按 [免费数据源接入指南](DATA-SOURCES.md) 选择是否配置 key。
+
+**Q：有没有现成的策略看板可以参考？**
+有一个独立的演示项目 [策略可视化（visual-stock）](https://github.com/Benboerba620/visual-stock)：A 股和港股的价值回归筛选、AI 原因卡和网格回放，数据用免费的 AKShare，规则交给 AI 用大白话改。它可以单独安装；也可以在安装 Hub 时一起装（`INSTALL-FOR-AI.md` Step 6.5），装好后 Hub 网页看板的「信号」页直接显示它的结果。
 
 **Q：wiki 越来越大怎么办？**
 用 Obsidian 打开 `wiki/` 目录做可视化管理，或让 AI agent 帮你整理归档。
