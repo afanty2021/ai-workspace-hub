@@ -264,8 +264,8 @@ VIX / SPY / QQQ / GLD / WTI / BTC 的当前价和涨跌幅表格
 - **美股**：自动 fallback 到 Nasdaq 无 Key 源，能拿到基础行情（最新价、涨跌幅）；Nasdaq 不可用时腾讯 us 前缀为其后的 keyless 备份
 - **宏观数据**：需要 FMP key，没有则宏观表格全部显示 `N/A`
 - **A 股 + ETF**：mootdx 无 Key 实时覆盖（需装 `requirements-mootdx.txt`）；未装或缺装时按 tushare（需 token）→ 东财/腾讯/新浪（无 Key）降级
-- **港股**：需要 tushare token，没有则对应股票无数据
-- **财报日历**：A 股走东财 datacenter 预约披露（无 Key，按池内代码过滤，窗口 -40/+35 天）；美股走 FMP `earning_calendar`（要 key）。tushare `disclosure_date` 120 积分档实测不可用
+- **港股**：东财/腾讯 keyless 链路为主（116 段 / hk 前缀个股，HSTECH 指数腾讯/新浪双备份）——无 token 照常出数；tushare 为备用（2026-12-09 评审 r2 m27 勘正：原「需要 tushare token，没有则对应股票无数据」与同文件 :266 的 A 股无 Key 降级行同款过时表述）
+- **财报日历**：A 股走东财 datacenter 预约披露（无 Key，按池内代码过滤，窗口 -40/+35 天）；美股走 FMP `earnings-calendar`（要 key）。tushare `disclosure_date` 120 积分档实测不可用
 - **报告骨架**：无论有没有 key，报告文件都会生成，缺失的数据位显示 `N/A` 或 `[待补充]`
 
 所以最低成本的试跑路径是：只放几只美股到 watchlist，不配任何 key，直接跑。
@@ -276,7 +276,7 @@ VIX / SPY / QQQ / GLD / WTI / BTC 的当前价和涨跌幅表格
 |--------|------|------|--------|---------|
 | mootdx | A 股 + ETF（.SH/.SZ）+ 板块指数（880/881 段 `.TDX`） | 无 Key；TCP 7709 直连通达信 | **A 股主源**（实时快照；板块指数走 index_bars 日线；需装 `requirements-mootdx.txt`，`DISABLE_MOOTDX=1` 停用） | 无 |
 | FMP | 免费 Basic 以美股 EOD/profile 测试为主；扩展市场看套餐 | 免费 250 次/日 / 付费 | 可选（财报、宏观等功能需要） | `FMP_API_KEY` |
-| tushare | A 股（.SH/.SZ）、港股（.HK）、场外基金净值（fund_nav，`.OF` 主源，120 积分实测可调） | 120 积分非复权日线当前 0 元；其他看权限 | A 股首备用（EOD）；港股需要；场外基金唯一官方口径源 | `TUSHARE_TOKEN` |
+| tushare | A 股（.SH/.SZ）、港股（.HK）、场外基金净值（fund_nav，`.OF` 主源，120 积分实测可调） | 120 积分非复权日线当前 0 元；其他看权限 | A 股首备用（EOD）；港股备用（主源=东财/腾讯 keyless）；场外基金唯一官方口径源 | `TUSHARE_TOKEN` |
 | Nasdaq | 美股基础行情 | 无 Key | 自动 fallback（FMP 未返回时） | 无 |
 | Finnhub | 美股 | 免费账户 / 付费 | 可选 fallback | `FINNHUB_API_KEY` |
 | EODHD | 港股、韩国、芬兰等最近 EOD | 免费 20 次/日 / 付费 | 可选 fallback；不是实时价 | `EOD_API_KEY` |

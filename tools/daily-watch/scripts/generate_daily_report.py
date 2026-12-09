@@ -546,7 +546,7 @@ def render_earnings_sections(
 
     - 东财预约披露（A 股，source=eastmoney-disclosure）：reportDate/appointDate/
       actualDate/daysUntil，无 EPS；
-    - FMP earning_calendar（美股）：date/eps/epsEstimated。
+    - FMP earnings-calendar（美股）：date/eps/epsEstimated。
     表格统一为「代码｜日期｜报告期｜备注」，EPS 细节进备注，不再分设两张表头。
     """
     reported_rows = [
@@ -843,7 +843,7 @@ def collect_hypothesis_signals(
                     "hypothesis_title": hypothesis["title"],
                     "signal_type": "earnings",
                     "ref": ticker,
-                    # 财报业务时点 = 披露日（FMP earning_calendar 的 date 字段）
+                    # 财报业务时点 = 披露日（FMP earnings-calendar 的 date 字段）
                     "observed_trade_date": earning.get("date"),
                     # 事件日用于 marker 幂等（评审 #2 双管齐下之一）
                     "event_date": earning.get("actualDate") or earning.get("appointDate") or earning.get("date"),

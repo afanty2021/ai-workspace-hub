@@ -10,7 +10,7 @@
 |---|---|---|---|
 | 美股基础行情 | Nasdaq 无 Key 降级源 | 免费、无需注册；只提供基础行情，稳定性不作承诺 | 安装基础依赖后直接运行，脚本会自动使用 |
 | 美股备用行情 | Finnhub | 注册后取得 API key；免费端点和额度以官方当前账户为准 | 把 key 写入 `FINNHUB_API_KEY` |
-| 个人研究的多市场备用行情 | yfinance | 无 Key；非官方 Yahoo 接口，只适合个人研究/教育用途；2026-12-09 起唯一现役用途=TIP 通胀金丝雀 13612U 日频读数（`update_us_tip_canary.py`，18:25 档第 3 命令，Q-20261209-01 D-A；Quant-3.11 已装 1.2.0） | 安装 `yfinance`，再设置 `ENABLE_YFINANCE=1` |
+| 个人研究的多市场备用行情 | yfinance | 无 Key；非官方 Yahoo 接口，只适合个人研究/教育用途；2026-12-09 起唯一现役用途=TIP 通胀金丝雀 13612U 日频读数（`update_us_tip_canary.py`，18:25 档第 3 命令，Q-20261209-01 D-A；Quant-3.11 已装 1.2.0；写 `data/custom/us-tip-canary.jsonl`，series=`us-tip-canary`，batch-us-tip-canary 两行账本；日报段占位符 `{TIP_CANARY_SECTION}`） | 安装 `yfinance`，再设置 `ENABLE_YFINANCE=1` |
 | A 股 + ETF 实时行情（主源）；财务快照（gpcw，148 期至 1988）；板块指数（880/881 段，通达信自编口径）；交易所核心指数（上证指数/沪深300 等 8 个） | mootdx（通达信 TCP） | 免费、无 Key、实时快照 + 日线，覆盖沪深股票和 ETF；依赖 TCP 7709 出网，被公司网络/防火墙拦截时自动降级 | 安装 `requirements-mootdx.txt` 后自动使用；`DISABLE_MOOTDX=1` 可整体停用 |
 | A 股日线 / 港股日线（首备用）；场外基金净值（fund_nav，watchlist `.OF` ticker 主源，2026-11-08 实测 120 积分同档可调，T-1 口径） | Tushare | 官方当前规则下，120 积分档的非复权日线价格为 0 元；更完整数据需要更多积分或单独权限；EOD 盘后才更新当日 | 注册、补全资料、取得 token，并安装 tushare 依赖 |
 | A 股 + ETF 降级行情；港股个股（东财 116 段 / 腾讯 hk 前缀）；美股个股（腾讯 us 前缀，nasdaq 后的 keyless 备份；东财美股 105/106 段未实测未接）；美股指数 ^GSPC/^DJI/^IXIC 备份（腾讯 `usINX`/`usDJI`/`usIXIC`，2026-11-11 接线）；A 股财报预约披露日历（东财 datacenter）；场外基金净值（腾讯 jj 前缀，`.OF` ticker 在 tushare-fund 断供时的轻量备份）；A 股指数沪深300 裸码快照（东财 `1.000300` 主源，2026-11-12 接线，断连时腾讯/新浪 `sh000300` 双备份，11-12 收盘 4043.93/-0.78% 对拍 mootdx 权威序列逐位一致；权威时序仍走 mootdx 核心指数管道） | 东方财富 / 腾讯 / 新浪 | 免费、无 Key、零配置；非官方公开接口，稳定性与时效不作承诺，mootdx 和 tushare 都未返回时依次尝试 | 无需任何操作，脚本自动使用 |

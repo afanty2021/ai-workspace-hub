@@ -1,7 +1,8 @@
 # 系统架构 · AI Workspace Hub
 
-> 截至 2026-07-20（v0.7.0）。给"想看懂这套系统怎么搭"的人看的参照图，不是每次必读文件。
-> 一句话：**一个 all-in-one AI 研究工作系统——六大能力开箱即用，数据源按需配置，零 key 也能跑。**
+> 截至 2026-07-20（v0.7.0）；2026-12-09 fork 侧勘正补第七能力 masters 行（评审 r2 m27）。
+> 给"想看懂这套系统怎么搭"的人看的参照图，不是每次必读文件。
+> 一句话：**一个 all-in-one AI 研究工作系统——七大能力开箱即用，数据源按需配置，零 key 也能跑。**
 
 ---
 
@@ -82,7 +83,7 @@ flowchart TB
 
 ---
 
-## 六大能力
+## 七大能力
 
 | 能力 | 类型 | Skill 文件 | 代码 | 依赖 |
 |------|------|-----------|------|------|
@@ -92,6 +93,7 @@ flowchart TB
 | 假设追踪 | 基座 | `system/integrations/hypothesis-tracker.md` | markdown 读写 | 无 |
 | 播客摄入 | 工具 | `system/skills/podcast.md` | `tools/podcast/scripts/` | Python + LLM key |
 | 日报监控 | 工具 | `system/skills/daily-watch.md` | `tools/daily-watch/scripts/` | Python + 可选 API |
+| 大师面板（个股多视角评分） | 工具 | `system/skills/masters.md` | agent 驱动 + 可选 mootdx 补拉 | 无（mootdx 可选） |
 
 ---
 
