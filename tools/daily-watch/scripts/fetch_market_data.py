@@ -32,7 +32,9 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
-FMP_BASE_URL = "https://financialmodelingprep.com/api/v3"
+# FMP 2025-08-31 起新账户只认 /stable 现行端点（/api/v3 遗留端点对新户 403；
+# 批量 symbol 是付费档特性 402，免费档逐只调用），2026-12-09 随 D-C 换钥匙迁移。
+FMP_BASE_URL = "https://financialmodelingprep.com/stable"
 EM_DC_BASE_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 # 东财 datacenter 反爬：无 UA/Referer 直接静默断连（空响应体，非错误码）；
 # 且偶发在带头的请求上抖动，重试一次通常即好（2026-11-05 接预约披露日历时实测）。
@@ -53,8 +55,21 @@ YFINANCE_IMPORT_WARNING_LOCK = Lock()
 _YFINANCE_IMPORT_WARNING_EMITTED = False
 
 
+# requests 异常字符串内嵌完整请求 URL——FMP apikey= / Finnhub token= / EOD api_token=
+# 都是明文钥匙参数，落 stderr 前在中心打印点统一掩码（2026-12-09 stable 迁移实测
+# 402 错误把钥匙打进 stderr 后修根；含回环形态：degradations 的 error 字段同掩）。
+_SECRET_QUERY_PARAMS = ("apikey=", "api_token=", "token=")
+
+
+def sanitize_secrets(text: object) -> str:
+    out = str(text)
+    for param in _SECRET_QUERY_PARAMS:
+        out = re.sub(rf"{param}[^&\s\"']+", f"{param}***", out)
+    return out
+
+
 def log(message: str) -> None:
-    print(message, file=sys.stderr, flush=True)
+    print(sanitize_secrets(message), file=sys.stderr, flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -177,10 +192,6 @@ def parse_watchlist(watchlist_path: Path) -> list[dict[str, str]]:
     return entries
 
 
-def chunked(items: list[str], size: int) -> list[list[str]]:
-    return [items[index : index + size] for index in range(0, len(items), size)]
-
-
 def parse_float(value: Any) -> float | None:
     if value is None or value == "":
         return None
@@ -208,13 +219,23 @@ def request_json(url: str) -> Any:
     return response.json()
 
 
-def fetch_fmp_quote_batch(tickers: list[str], api_key: str) -> list[dict[str, Any]]:
-    joined = ",".join(tickers)
-    url = f"{FMP_BASE_URL}/quote/{joined}?apikey={api_key}"
+def _stable_to_v3(row: dict[str, Any]) -> dict[str, Any]:
+    """stable 端点字段名对齐 v3 下游读取面（quote/profile 两条链共用）。"""
+    if "changesPercentage" not in row and "changePercentage" in row:
+        row["changesPercentage"] = row["changePercentage"]
+    if "mktCap" not in row and "marketCap" in row:
+        row["mktCap"] = row["marketCap"]
+    if "exchangeShortName" not in row and "exchange" in row:
+        row["exchangeShortName"] = row["exchange"]
+    return row
+
+
+def fetch_fmp_quote_single(ticker: str, api_key: str) -> list[dict[str, Any]]:
+    url = f"{FMP_BASE_URL}/quote?symbol={ticker}&apikey={api_key}"
     payload = request_json(url)
     if isinstance(payload, list):
-        return payload
-    log(f"Warning: unexpected FMP quote response for {joined}: {payload}")
+        return [_stable_to_v3(row) for row in payload if isinstance(row, dict)]
+    log(f"Warning: unexpected FMP quote response for {ticker}: {payload}")
     return []
 
 
@@ -225,18 +246,19 @@ def fetch_fmp_quotes(tickers: list[str], api_key: str, max_workers: int) -> list
         log("Warning: FMP_API_KEY not set, skipping FMP quote requests")
         return []
 
+    # stable 免费档批量 symbol 是付费特性（402），退化为逐只并发；quota 按只计数。
     quotes: list[dict[str, Any]] = []
-    batches = chunked(tickers, 50)
-    with ThreadPoolExecutor(max_workers=min(max_workers, len(batches))) as executor:
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(tickers))) as executor:
         futures = {
-            executor.submit(fetch_fmp_quote_batch, batch, api_key): batch for batch in batches
+            executor.submit(fetch_fmp_quote_single, ticker, api_key): ticker
+            for ticker in tickers
         }
         for future in as_completed(futures):
-            batch = futures[future]
+            ticker = futures[future]
             try:
                 quotes.extend(future.result())
             except Exception as exc:  # noqa: BLE001
-                log(f"Warning: failed to fetch FMP quotes for {','.join(batch)}: {exc}")
+                log(f"Warning: failed to fetch FMP quote for {ticker}: {exc}")
     return quotes
 
 
@@ -1680,8 +1702,9 @@ def fetch_earnings_calendar(
         return []
 
     monday, friday = week_bounds(date.today())
+    # stable 端点为 earnings-calendar（连字符）；v3 earning_calendar 已随遗留端点 403/404
     url = (
-        f"{FMP_BASE_URL}/earning_calendar"
+        f"{FMP_BASE_URL}/earnings-calendar"
         f"?from={monday.isoformat()}&to={friday.isoformat()}&apikey={api_key}"
     )
 
@@ -1708,10 +1731,12 @@ def fetch_earnings_calendar(
                 "market": watch["market"],
                 "category": watch["category"],
                 "date": item.get("date"),
+                # stable 无 time 字段（v3 为 am/pm），缺省 None 走日报空态渲染
                 "time": item.get("time"),
-                "eps": parse_float(item.get("eps")),
+                # stable 字段为 epsActual/revenueActual（v3: eps/revenue）
+                "eps": parse_float(item.get("eps", item.get("epsActual"))),
                 "epsEstimated": parse_float(item.get("epsEstimated")),
-                "revenue": parse_float(item.get("revenue")),
+                "revenue": parse_float(item.get("revenue", item.get("revenueActual"))),
                 "revenueEstimated": parse_float(item.get("revenueEstimated")),
             }
         )
@@ -1774,7 +1799,7 @@ def fetch_cn_disclosure_calendar(
     覆盖刚过去的披露高峰——Q3 季里有票 10-17 就披露，回看 10 天在季末会切掉
     整批；前瞻 35 天覆盖年报预约季）一次查询。不用全市场窗口再交集——Q3
     收官季窗口内全市场 4,700+ 行，分页才能拿全；按票过滤一次请求即可。FMP
-    earning_calendar 只覆盖美股且要 Key；tushare disclosure_date 在当前 120
+    earnings-calendar 只覆盖美股且要 Key；tushare disclosure_date 在当前 120
     积分档实测全零行——东财 datacenter 是 A 股无 Key 唯一可行通道。失败返回
     空列表并把 status 标 failed（与 FMP 路径同契约）。
     """
@@ -1886,10 +1911,10 @@ def fetch_cn_disclosure_calendar(
 
 
 def fetch_profile(ticker: str, api_key: str) -> list[dict[str, Any]]:
-    url = f"{FMP_BASE_URL}/profile/{ticker}?apikey={api_key}"
+    url = f"{FMP_BASE_URL}/profile?symbol={ticker}&apikey={api_key}"
     payload = request_json(url)
     if isinstance(payload, list):
-        return payload
+        return [_stable_to_v3(row) for row in payload if isinstance(row, dict)]
     log(f"Warning: unexpected FMP profile response for {ticker}: {payload}")
     return []
 
@@ -2035,7 +2060,7 @@ def fetch_profiles(
                             "ticker": ticker,
                             "name": "",
                             "sector": "Unrecognized",
-                            "error": str(exc),
+                            "error": sanitize_secrets(exc),
                         }
                     )
 
