@@ -164,3 +164,9 @@
 - **范围外旁证终态（X1 全链闭合）**：写入端脱敏 12-08 生产首次生效（12-08 快照 2 处命中全 `[REDACTED]`）；`run-log.jsonl` 现存 18 行明文=12-08「存量先不动」拍板维持、当晚 18:20 新增 1 行已脱敏；真实工作区按新扫描逻辑=候选 22 → 排除 2 个占位符-only 日快照（12-08/12-09）→ **命中 20**（与 12-07 基线 19+12-08 快照 1 同源构成，无新泄漏）。`credential_hits_in_overlay` 在新口径下不再随脱敏进度虚增，「存量清零即完成」信号恢复可达。
 - **遗留待办**：① 推送 origin 另听指令（main 领先 origin/main 21 笔：上游侧 13+合并 2+并行 2+修复波 4）；② hub-ui 市场页行情适配器（I-7 后续独立小功能）已挂 queue 另立；③ I-3 一键安装链供应链、I-7 行情键断裂转上游 issue 两项待用户拍板。
 5. **不要**在仓根跑一键 `install.sh`（会联网 clone 未固定的 `ai-signal` 到 `tools/`）；**不要**以外部检出为 `--source` 跑 `upgrade_workspace.py --apply-managed`（I-9）。
+
+## 勘注（2026-12-09 晚 r2 评审，Q-20261209-10；只加勘注不动原文）
+
+- **第八节头部计数（:28）**：自述「0C/9I/22M」的 Minor 数实为 m-1..m-20 共 **20** 条（并条后头部计数未回改；r2 B 席 I-B9 逐行点数）。
+- **第十二节复验数（:154）**：「主检出复验 1596 passed / 12 skipped」系合并时点 `29508bd` 的**裸检出**口径+合并时点读数；HEAD（`5077417`）终态=裸检出 1606 passed / 12 skipped、带 gitignored 本地侧的主检出=1607 passed / 11 skipped（差 1 例=`tests/test_check_queue_tables.py:537` 缺 gitignored queue 时 skip）。引用终态计数时以后者为准（r2 B 席 I-B5 勘正）。
+- 上轮 finding 点名面差口（I-1 五处调用点只补锁三处+新夹具全 ASCII 致 GBK 腿空转）已随 r2 修复波笔1（`0a8019f`）补齐并变异验证；详见 r2 报告 `docs/superpowers/notes/2026-12-09-max-review-r2.md`。
