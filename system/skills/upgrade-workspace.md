@@ -15,6 +15,13 @@
 4. 用户明确确认后，才加 `--apply-managed`。
 5. 告知备份目录，并再次运行 `check_workspace.py` 和测试。
 
+## fork 方向警示（2026-12-09 评审 I-9）
+
+本仓库「hub 即工作区」（git 克隆即用）时，升级主路径是 **`git merge`**，不是本脚本。本脚本的 `--source` 必须是**领先于目标**的新版 Hub 源码；判据只比内容 digest、不分方向——把旧树（例如上游 checkout）当 `--source` 对 fork 工作区跑 `--apply-managed`，会把本 fork 领先的受管文件**降级覆盖**（2026-12-09 实测预览：受管变化 35、全为本 fork 自研领先文件；有 `workspace/.hub-backups/` 备份、mixed 六文件须人工合并不受影响，但 git 工作树会变脏）。规则：
+
+- fork 跟上游新版本：`git merge upstream/main`（或按评审流程在独立 worktree 整枝合并），**不用本脚本**。
+- 本脚本只用于「安装器装出的工作区」按新版 Hub 源码目录升级，且 `--source` 必须先验证领先于目标。
+
 ## 边界
 
 - 用户文件永不自动覆盖。

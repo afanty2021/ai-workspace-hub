@@ -11,7 +11,7 @@
 [![GitHub stars](https://img.shields.io/github/stars/Benboerba620/ai-workspace-hub?style=social)](https://github.com/Benboerba620/ai-workspace-hub/stargazers)
 [![License](https://img.shields.io/github/license/Benboerba620/ai-workspace-hub)](LICENSE)
 
-[30 秒上手](#-30-秒上手) · [六大能力](#-六大能力) · [本地 UI](hub-ui/README.md) · [免费数据源](DATA-SOURCES.md) · [第一周怎么用](#-第一周怎么用) · [故障排查](TROUBLESHOOTING.md)
+[30 秒上手](#-30-秒上手) · [七大能力](#-七大能力) · [本地 UI](hub-ui/README.md) · [免费数据源](DATA-SOURCES.md) · [第一周怎么用](#-第一周怎么用) · [故障排查](TROUBLESHOOTING.md)
 
 ![完整流程演示：一句话安装 → Core Mode READY → 首次股票研究 → 研究偏好 → 主题假设 → 日报跟踪](docs/demo.gif)
 
@@ -29,7 +29,7 @@
 
 > 对话很聪明，但工作流没有记忆；今天做完，明天又从头解释。
 
-AI Workspace Hub 解决这个问题。六大能力开箱即用——**核心工作流不需要 API key**。
+AI Workspace Hub 解决这个问题。七大能力开箱即用——**核心工作流不需要 API key**。
 
 > 📖 想先了解设计思路？看作者的公众号长文：[《从0构建 AI 协作系统（一）：从最小可运行的 MVP 开始》](https://mp.weixin.qq.com/s?__biz=MzcwNTA3NjkzNQ==&mid=2247484256&idx=1&sn=8b7af107a56947b1d14b944445f19d38)
 
@@ -44,6 +44,7 @@ npm ci
 npm run build
 npm start
 ```
+也可以用根目录的启动脚本：`bash hub.sh`（macOS 双击 `hub.command`）。注意 `hub.sh`/`hub.command` 在 git 里**没有执行位**——git 克隆的用户请用 `bash hub.sh`，或先 `chmod +x hub.sh hub.command` 再双击；只有跑过一键安装的目录（安装器会补 chmod）才能直接双击。
 
 需要 Node.js 22.18+。打开 <http://127.0.0.1:3000/>，先体验虚构样例，再到“设置”连接已安装的 Hub 工作区。用一键安装的，直接双击 `hub.command` / `hub.bat`，它会自动连上你的工作区。原有 Agent 工作流继续可用。
 
@@ -65,6 +66,7 @@ Windows，打开 PowerShell 粘贴（或下载 ZIP 解压后双击 `install.bat`
 irm https://raw.githubusercontent.com/Benboerba620/ai-workspace-hub/main/install.ps1 | iex
 ```
 
+> **本 fork（afanty2021）读者注意**：上面两条一键命令装的是**上游** Benboerba620 的版本，不含本 fork 的日报 `data/` 持久化钩子等独有能力。本仓库「hub 即工作区」（git 克隆即用），**不走一键安装，也不要在仓根运行 `install.sh`**（会联网 clone 未固定的 ai-signal 到 `tools/`）；fork 的升级一律走 `git merge`，见 `system/skills/upgrade-workspace.md` 的方向警示。
 装完当前文件夹里有两个文件夹：
 
 | 文件夹 | 是什么 | 以后怎么用 |
@@ -74,7 +76,7 @@ irm https://raw.githubusercontent.com/Benboerba620/ai-workspace-hub/main/install
 
 工作区里已经有入门配置，可以直接参考：
 
-- **股票池**：`config/daily-watchlist-watchlist.md`，A 股 7 只、港股 4 只、美股 6 只。美股行情不用 key；A 股、港股要填 Tushare token。
+- **股票池**：`config/daily-watchlist-watchlist.md`，A 股 7 只、港股 4 只、美股 6 只。美股行情不用 key；A 股、港股在**上游一键安装形态**要填 Tushare token（没填这两段跳过、不算出错），**本 fork 树自带 mootdx／东方财富／腾讯／新浪免 key 链路**（`DISABLE_MOOTDX=1` 停用，断连自动降级），tushare 只是可选备用源。
 - **一个完整例子**：宁德时代。一份研究（`output/research/`）、一条假设 H0（确定性 55%）、四条证据（`evidence/`），三者靠文件顶部的 `linked_*` 字段连在一起；wiki 里还有它的公司档案（`wiki/entities/300750.SZ.md`）。看完可以删。
 - **AI Signal**：`tools/ai-signal/`。跟 AI 说「生成今天的 AI 一线日报」，日报写进 `output/ai-signal/`，不用 key。附带一份 2026-12-08 的示例日报（播客、推文、官方博客），看板「阅读」页能直接看。
 - **播客**：`config/pod2wiki.config.yaml` 是一份 AI 投资方向的播客清单（Dwarkesh、Lex Fridman、Latent Space、SemiAnalysis 等），跟 AI 说「扫播客」。附带一个播客进 wiki 的示例：原文（`wiki/raw/podcasts/`）、中文摘要（`wiki/sources/`）和概念页（`wiki/concepts/`），原文是 pod2wiki 仓库里的虚构示例逐字稿。
@@ -163,7 +165,7 @@ Core Mode 显示 `READY` 即可开始使用。
 
 Agent 会汇总进行中的研究、待复盘证据、到期假设和待确认动作，并给出下一步。
 
-## 🧩 六大能力
+## 🧩 七大能力
 
 | | 能力 | 你可以怎么说 | 写入哪里 | API key |
 |:--:|------|-------------|----------|---------|
@@ -173,6 +175,7 @@ Agent 会汇总进行中的研究、待复盘证据、到期假设和待确认�
 | 📊 | **daily-watch** | "生成今天的盯盘日报" | `output/daily-watch/` + `evidence/` | 可选 |
 | 🧪 | **hypothesis** | "把这个投资假设建档并追踪" | `hypothesis/` | 不需要 |
 | 🎙️ | **podcast** | "扫一下这几个播客并写进 wiki" | `wiki/sources/` + `output/pod2wiki/` | 当前 Agent 无需独立 Key；后台摘要需 Key |
+| 🎛️ | **masters** | "用大师面板给这只股票多视角打分" | `output/masters/` | 不需要（mootdx 补拉可选） |
 
 > **daily-watch 和 podcast 已经内置在 Hub 中，不需要再单独安装。** 后台自动标签、独立运行的播客摘要和部分行情源需要按需填写 API key；交互整理可由当前 Agent 完成。
 >

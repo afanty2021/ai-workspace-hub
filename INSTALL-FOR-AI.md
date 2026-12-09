@@ -4,6 +4,7 @@
 
 > 帮我按这个协议安装 AI Workspace Hub：https://raw.githubusercontent.com/Benboerba620/ai-workspace-hub/main/INSTALL-FOR-AI.md
 > 如果抓不到协议全文，先 `git clone https://github.com/Benboerba620/ai-workspace-hub.git`，再读源码里的 `INSTALL-FOR-AI.md` 逐字执行。
+> **本 fork（afanty2021/ai-workspace-hub）读者**：本协议安装的是上游版本；fork 树自带的工作区不走本协议与一键安装（勿在仓根运行 `install.sh`），升级一律 `git merge`。
 
 用户想自己装、不经过 AI 的，用一键安装脚本（README「方式一」）：`install.sh` / `install.ps1` 会建工作区、装入门配置（`--starter`）、在工作区里建 `.venv` 装依赖、装 AI Signal 和策略可视化、构建看板。用户已经用脚本装过的，不要再按本协议装一遍。
 
@@ -13,7 +14,7 @@
 
 ## Agent 安装目标
 
-你要帮用户创建一个 all-in-one AI 研究工作系统，包含六大能力。
+你要帮用户创建一个 all-in-one AI 研究工作系统，包含七大能力。
 
 安装分两档：Core Mode 是零 API 的 Markdown 工作流，安装后应立刻可用；Enhanced Mode 是播客摘要、行情数据、日报监控等自动化能力。如果用户只是试跑，可以先不填 key；如果用户明确想启用自动化，安装后应建议他填写自己的 API key。
 
@@ -163,10 +164,12 @@ system/templates/
 - `system/skills/first-research.md` -> `system/skills/first-research.md`
 - `system/skills/research.md` -> `system/skills/research.md`
 - `system/skills/research-closeout.md` -> `system/skills/research-closeout.md`
+- `system/skills/knowledge-lifecycle.md` -> `system/skills/knowledge-lifecycle.md`
 - `system/skills/hypothesis-review.md` -> `system/skills/hypothesis-review.md`
 - `system/skills/workspace-status.md` -> `system/skills/workspace-status.md`
 - `system/skills/upgrade-workspace.md` -> `system/skills/upgrade-workspace.md`
 - `system/skills/screen.md` -> `system/skills/screen.md`
+- `system/skills/masters.md` -> `system/skills/masters.md`
 - `system/skills/podcast.md` -> `system/skills/podcast.md`
 - `system/skills/ai-signal.md` -> `system/skills/ai-signal.md`
 - `system/skills/daily-watch.md` -> `system/skills/daily-watch.md`
@@ -175,6 +178,7 @@ system/templates/
 - `system/skills/pdf-ingest.md` -> `system/skills/pdf-ingest.md`
 - `system/skills/post-install-cleanup.md` -> `system/skills/post-install-cleanup.md`
 - `system/skills/structure-health.md` -> `system/skills/structure-health.md`
+- `system/skills/workspace-doctor.md` -> `system/skills/workspace-doctor.md`
 - `system/skills/_template.md` -> `system/skills/_template.md`
 
 **Integrations**（内部接线说明）：
@@ -287,7 +291,7 @@ python3 "{用户工作区}/system/scripts/check_workspace.py" --root "{用户工
 |------|------|---------|---------|
 | 美股基础行情 | Nasdaq 无 Key 降级源 | 只需安装 `requirements.txt` | 自动尝试 Nasdaq |
 | 美股备用行情 | Finnhub 免费账户 | `FINNHUB_API_KEY` | 继续用 Nasdaq |
-| A 股日线 | Tushare 当前 120 积分档可起步 | `TUSHARE_TOKEN` + `requirements-tushare.txt` | 跳过 A 股 |
+| A 股日线 | Tushare 当前 120 积分档可起步 | `TUSHARE_TOKEN` + `requirements-tushare.txt` | 跳过 A 股（本 fork 树自带 mootdx/东财/腾讯/新浪免 key 链路，A 股不填此 key 照常出数） |
 | 多市场个人研究备用 | yfinance | 安装 `yfinance` + `ENABLE_YFINANCE=1` | 不启用该降级源 |
 | 港股/KR/FI 小股票池最近 EOD 备用 | EODHD 免费账户当前 20 次/日；不是实时价 | `EOD_API_KEY` | 跳过该降级源 |
 | EOD/profile 测试 | FMP 免费 Basic 当前 250 次/日 | `FMP_API_KEY` | 美股仍可尝试 Nasdaq |
