@@ -9,6 +9,11 @@ permissions:
 jobs:
   ui:
     runs-on: ${{ matrix.os }}
+    # 同分支新推送取消仍在跑的旧一轮（12-09 评审 m-8 卫生项；npm cache 命中后单腿约 1-2 分钟）
+    concurrency:
+      group: ui-${{ github.ref }}
+      cancel-in-progress: true
+    timeout-minutes: 15
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
