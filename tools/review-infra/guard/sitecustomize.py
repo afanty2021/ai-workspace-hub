@@ -13,7 +13,8 @@
 No module named 假红（2026-12-05 评审首见）。护栏下全程用 conda Quant-3.11 的 python。
 
 放行：回环/未指定地址（127.0.0.0/8、::1、::、0.0.0.0、None、空串）、字面 "localhost"
-与 AF_UNIX——tests/test_feishu_notify.py 的本机 mock server 走 127.0.0.1。
+与 AF_UNIX（Windows 无 AF_UNIX，getattr 容缺、AF_UNIX 腿自然不存在）——tests/test_feishu_notify.py
+的本机 mock server 走 127.0.0.1。
 拦截：其余一切。2026-12-07 评审 I-6 修根：先按 ip_address 解析再判回环，主机名一律拦——
 原实现 `text.startswith("127.")` 会放行 "127.evil.com" 这类伪装主机名（解析后指向任意 IP）。
 拦截面：connect / connect_ex / sendto / getaddrinfo / gethostbyname(+_ex) / gethostbyaddr /
@@ -30,6 +31,9 @@ import socket
 
 _LOG = os.environ.get("REVIEW_NONET_LOG", "")
 _BLOCK = "REVIEW_NONET"
+# Windows 的 socket 模块没有 AF_UNIX——用 getattr 容缺（Q-20261209-11：硬引会在包装函数里
+# 抛 AttributeError，connect/connect_ex/sendto 三面在 Windows 上整体空转）。
+_AF_UNIX = getattr(socket, "AF_UNIX", None)
 
 
 def _note(kind, host):
@@ -75,20 +79,20 @@ _sendto = socket.socket.sendto
 
 
 def connect(self, address):
-    if self.family != socket.AF_UNIX:
+    if _AF_UNIX is not None and self.family != _AF_UNIX:
         _check("connect", address)
     return _connect(self, address)
 
 
 def connect_ex(self, address):
-    if self.family != socket.AF_UNIX:
+    if _AF_UNIX is not None and self.family != _AF_UNIX:
         _check("connect_ex", address)
     return _connect_ex(self, address)
 
 
 def sendto(self, data, *args):
     # sendto(data, address) / sendto(data, flags, address)：地址是最后一个位置参数
-    if self.family != socket.AF_UNIX and args and isinstance(args[-1], tuple):
+    if _AF_UNIX is not None and self.family != _AF_UNIX and args and isinstance(args[-1], tuple):
         _check("sendto", args[-1])
     return _sendto(self, data, *args)
 

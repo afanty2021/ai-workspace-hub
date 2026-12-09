@@ -137,7 +137,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[automation_prompt] {summarize(record)}", file=sys.stderr)
     if args.command == "export":
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(record["prompt"], encoding="utf-8")
+        # newline=""：Windows 文本模式缺省把 \n 翻译成 \r\n，导出的 prompt 混入 CR 会原样
+        # 进 CronUpdate 整串替换（Q-20261209-11；verify 读侧维持 universal newlines，
+        # 编辑器带入的 CRLF 不算漂移——严格 LF 契约只在导出端）。
+        args.out.write_text(record["prompt"], encoding="utf-8", newline="")
         print(f"[automation_prompt] 已导出到 {args.out}", file=sys.stderr)
         return 0
 
