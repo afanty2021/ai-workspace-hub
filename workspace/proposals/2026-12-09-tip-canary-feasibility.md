@@ -11,7 +11,7 @@
 | 拍板项 | 选项 | 推荐 |
 |---|---|---|
 | D-A 接线与否 | 按本可研 §4 实施 / 暂缓 | 按 §4 实施 |
-| D-B 防抖 | 报警判读加「连续 2 交易日」过滤（货币 ETF 折溢价 Q-20261128-03 同款） | 加（读数层两值都记，判读层用 2 日版） |
+| D-B 防抖 | 报警判读加「连续 2 交易日」过滤（货币 ETF 折溢价 Q-20261128-03 同款） | 加（读数层两值都记，判读层用 2 日版）〔2026-12-09 评审 r2 m1 措辞勘正：序列有缺口（更新失败日/停牌）时实为「最近两行=最近两个可得读数」防抖、非严格连续交易日；日报/卡面措辞已同步「最近两行防抖」，隔缺口（>5 天）渲染加注记〕 |
 | D-C FMP 钥匙 | 换新钥匙 / 弃用删除 env 行 | 换（换后 FMP 可升 TIP 主源候选，yfinance 降备份） |
 
 ## 1. 定位
@@ -42,7 +42,7 @@
 ## 4. 接线草案（D-A 批准后实施）
 
 1. **新脚本** `tools/daily-watch/scripts/update_us_tip_canary.py`（不并入 update_us_liquidity.py——语义异：那是美元流动性档，这是风险形态哨）：拉 TIP 全史（首跑 2y 回补、此后增量 ~15m 窗）、算双读数、写 `data/custom/us-tip-canary.jsonl` + registry 注册（name=TIP 通胀保值国债ETF金丝雀（13612U 动量，%），unit=%）；行式= `{date, mom_13612u_pct, monthly_signal_pct?, canary_flag, source: yfinance, note}`（月度行才有 signal 字段）。
-2. **挂档**：18:25 美元流动性档（automation-2b56f6a0）追加第 3 条命令；跑在 Quant-3.11（yfinance 所在 env）。失败降级=只告警+missing 行、**不置非零**（仪表读数非核心完整性，与 HY OAS 同级）；连 7 天失败记 friction（与 ERP 同款）。
+2. **挂档**：18:25 美元流动性档（automation-2b56f6a0）追加第 3 条命令；跑在 Quant-3.11（yfinance 所在 env）。失败降级=只告警+missing 行、**不置非零**（仪表读数非核心完整性，与 HY OAS 同级）；连 7 天失败记 friction（与 ERP 同款）〔2026-12-09 评审 r2 m4 注记：恒 exit 0 的边界=**运行时数据/网络失败**；argparse 用法错 exit 2、resolve_data_root/import/batch_ledger 失败发生在 try 外=非零退出——§4.2 的「仪表级」承诺按此口径读〕。
 3. **日报渲染**：跨资产段加一行——`TIP 金丝雀：13612U = x.xx%（alarm/ok；最近月末信号 y.yy% alarm/ok）`；盘前档可引最新值（隔夜口径）。渲染降级同行（计算失败→提示行不炸报告，three_lights 同款）。
 4. **账本**：18:25 档 batch-* open 行组清单同步扩组名（盘前自检第零步第 1 项；沿用「计数词禁用」纪律）。
 5. **skill/README 登记**：daily-watch skill + tools/daily-watch/README 数据源表 + DATA-SOURCES.md（yfinance 行标注「TIP 金丝雀唯一现役用途」）；CHANGELOG 与代码同笔（freshness）。
