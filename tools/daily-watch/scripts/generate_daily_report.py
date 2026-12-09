@@ -524,6 +524,21 @@ def render_money_etf_section(data_root: Path | None = None) -> str:
                 "`tools/daily-watch/scripts/update_money_etf_premium.py`。")
 
 
+def render_tip_canary_section(data_root: Path | None = None) -> str:
+    """TIP 通胀金丝雀 13612U 读数段（Q-20261209-01 D-A）：只读本地
+    us-tip-canary，零网络。任何失败降级为一行提示，绝不炸日报（同 ERP 段
+    语义；import 挪进 try 同 2026-11-28 评审 I-2 修根口径）。"""
+    try:
+        from market_data_io import resolve_data_root
+        from update_us_tip_canary import format_tip_canary_section, tip_canary_state
+
+        root = data_root or resolve_data_root()
+        return format_tip_canary_section(tip_canary_state(root))
+    except Exception as exc:  # noqa: BLE001 — 显示段失败降级不炸日报
+        return (f"> TIP 金丝雀读数本轮渲染失败（{exc}）；通路见 "
+                "`tools/daily-watch/scripts/update_us_tip_canary.py`。")
+
+
 def render_earnings_sections(
     earnings: list[dict[str, Any]], enabled: bool, status: dict[str, Any] | None = None
 ) -> tuple[str, str]:
@@ -1379,6 +1394,7 @@ def build_report(
         THREE_LIGHTS_SECTION=render_three_lights_section(),
         ERP_SECTION=render_damodaran_erp_section(),
         MONEY_ETF_SECTION=render_money_etf_section(),
+        TIP_CANARY_SECTION=render_tip_canary_section(),
         MARKET_SUMMARY=market_summary,
         KEY_MOVERS_TABLE=(render_key_movers(movers, rolling) if quotes else "> 行情未取得，本轮无法判断是否有异动。"),
         OTHER_MOVERS_TABLE=render_other_movers(quotes, movers, rolling),
