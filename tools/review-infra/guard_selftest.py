@@ -1,5 +1,8 @@
 """护栏自检：拦截面必须抛 REVIEW_NONET，回环与 AF_UNIX 必须放行。任一不符 exit 1。
 
+末段含「平台无 AF_UNIX」缺席模拟三面（Q-20261209-11：重绑 sitecustomize._AF_UNIX=None，
+防 Windows 形态的取反回归在任何平台本地可红）。
+
 护栏未加载时直接 exit 2（GUARD_NOT_LOADED），不做任何联网尝试——否则自检自己就成了外联源。
 所以本脚本必须带护栏运行：
     PYTHONPATH=<仓根>/tools/review-infra/guard REVIEW_NONET_LOG=<日志> <python> guard_selftest.py
@@ -15,6 +18,8 @@ if socket.socket.connect is _socket.socket.connect:
     print("GUARD_NOT_LOADED：sitecustomize 未生效——须把 tools/review-infra/guard 放进 PYTHONPATH，"
           "且解释器不得自带会抢先的 sitecustomize（Homebrew python3 即此，改用 Quant-3.11）")
     sys.exit(2)
+
+import sitecustomize  # noqa: E402 - 护栏未加载时上面已 exit 2，走到这里必然是护栏本尊
 
 
 def expect_blocked(label, fn):
@@ -88,6 +93,22 @@ ok &= expect_ok("loopback 127.0.0.1", loopback)
 ok &= expect_ok("getaddrinfo localhost", lambda: len(socket.getaddrinfo("localhost", 80)) > 0)
 ok &= expect_ok("getaddrinfo None (bind 形态)", lambda: len(socket.getaddrinfo(None, 0, type=socket.SOCK_STREAM)) > 0)
 ok &= expect_ok("AF_UNIX socketpair", unix_pair)
+
+# Q-20261209-11 续：模拟「平台无 AF_UNIX」形态（Windows 实况）——把 sitecustomize._AF_UNIX
+# 重绑为 None 后，connect/connect_ex/sendto 三面包装必须照常拦截。6fae09a 首版把 AF_UNIX
+# 豁免写成闸门条件，Windows 上三面整体短路成永不检查（CI 实测真外联+双 LEAK），且该取反在
+# POSIX 上行为等价、其余用例全过——没有这三面模拟，此形态只有 CI 能红。
+_af_unix_saved = sitecustomize._AF_UNIX
+try:
+    sitecustomize._AF_UNIX = None
+    ok &= expect_blocked("connect IP 直连（模拟 Windows AF_UNIX 缺席）",
+                         lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(("93.184.216.34", 80)))
+    ok &= expect_blocked("connect_ex IP 直连（模拟 Windows AF_UNIX 缺席）",
+                         lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect_ex(("223.5.5.5", 53)))
+    ok &= expect_blocked("sendto UDP（模拟 Windows AF_UNIX 缺席）",
+                         lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("223.5.5.5", 53)))
+finally:
+    sitecustomize._AF_UNIX = _af_unix_saved
 
 print("GUARD_SELFTEST", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

@@ -31,9 +31,20 @@ import socket
 
 _LOG = os.environ.get("REVIEW_NONET_LOG", "")
 _BLOCK = "REVIEW_NONET"
-# Windows 的 socket 模块没有 AF_UNIX——用 getattr 容缺（Q-20261209-11：硬引会在包装函数里
-# 抛 AttributeError，connect/connect_ex/sendto 三面在 Windows 上整体空转）。
+# Windows 的 socket 模块没有 AF_UNIX——用 getattr 容缺（硬引会在包装函数里抛 AttributeError）。
 _AF_UNIX = getattr(socket, "AF_UNIX", None)
+
+
+def _exempt_unix(sock):
+    """AF_UNIX 豁免只作豁免不作闸门：平台有 AF_UNIX 且本 socket 是 UNIX 域才豁免，其余一律过闸。
+
+    Q-20261209-11 教训：6fae09a 首版把豁免写成闸门条件（_AF_UNIX is not None and
+    family != _AF_UNIX），Windows 上 _AF_UNIX=None 使条件恒假、connect/connect_ex/sendto
+    三面整体短路成永不检查——CI 实测 connect 真外联 TimeoutError(10060)+connect_ex/sendto
+    双 [LEAK]。该取反在 POSIX 上行为等价、本地测试证不出，guard_selftest 的「缺席模拟」
+    三面让它在任何平台都能红。
+    """
+    return _AF_UNIX is not None and sock.family == _AF_UNIX
 
 
 def _note(kind, host):
@@ -79,20 +90,20 @@ _sendto = socket.socket.sendto
 
 
 def connect(self, address):
-    if _AF_UNIX is not None and self.family != _AF_UNIX:
+    if not _exempt_unix(self):
         _check("connect", address)
     return _connect(self, address)
 
 
 def connect_ex(self, address):
-    if _AF_UNIX is not None and self.family != _AF_UNIX:
+    if not _exempt_unix(self):
         _check("connect_ex", address)
     return _connect_ex(self, address)
 
 
 def sendto(self, data, *args):
     # sendto(data, address) / sendto(data, flags, address)：地址是最后一个位置参数
-    if _AF_UNIX is not None and self.family != _AF_UNIX and args and isinstance(args[-1], tuple):
+    if not _exempt_unix(self) and args and isinstance(args[-1], tuple):
         _check("sendto", args[-1])
     return _sendto(self, data, *args)
 
