@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from io import StringIO
@@ -66,7 +67,8 @@ load_env_file(ENV_PATH)
 
 _raw_fmp_key = os.getenv("FMP_API_KEY", "").strip()
 FMP_API_KEY = "" if _raw_fmp_key.lower().startswith("your_") else _raw_fmp_key
-FMP_BASE = "https://financialmodelingprep.com/api/v3"
+# 2026-12-09 随 D-C 换钥匙迁 stable：/api/v3 遗留端点对新户 403，批量 quote 402
+FMP_BASE = "https://financialmodelingprep.com/stable"
 
 MACRO_TICKERS = {
     "indices": ["SPY", "QQQ", "IWM"],
@@ -75,7 +77,27 @@ MACRO_TICKERS = {
     "volatility": ["VIXY"],
 }
 VIX_SYMBOL = "^VIX"
-VIX_ENDPOINT = "quote/%5EVIX"
+VIX_ENDPOINT = "quote"  # stable 端点 symbol 走 query 参数，v3 路径参数式已废弃
+
+
+def _stable_to_v3_rows(payload: Any) -> Any:
+    """stable quote 行 changePercentage → 下游 build_quote_payload 读的 changesPercentage。"""
+    if not isinstance(payload, list):
+        return payload
+    return [
+        {**row, "changesPercentage": row["changePercentage"]}
+        if isinstance(row, dict) and "changesPercentage" not in row and "changePercentage" in row
+        else row
+        for row in payload
+    ]
+
+
+def _mask_secrets(text: object) -> str:
+    """requests 异常字符串内嵌完整 URL（apikey= 明文）——落 stderr 前掩码。"""
+    out = str(text)
+    for param in ("apikey=", "api_token=", "token="):
+        out = re.sub(rf"{param}[^&\s\"']+", f"{param}***", out)
+    return out
 
 
 def fmp_get(endpoint: str, params: dict[str, Any] | None = None) -> Any:
@@ -89,9 +111,9 @@ def fmp_get(endpoint: str, params: dict[str, Any] | None = None) -> Any:
     try:
         response = requests.get(url, params=request_params, timeout=15)
         response.raise_for_status()
-        return response.json()
+        return _stable_to_v3_rows(response.json())
     except Exception as exc:  # noqa: BLE001
-        print(f"FMP error ({endpoint}): {exc}", file=sys.stderr)
+        print(f"FMP error ({endpoint}): {_mask_secrets(exc)}", file=sys.stderr)
         return None
 
 
@@ -159,7 +181,7 @@ def main() -> None:
     }
 
     print("Fetching VIX...", file=sys.stderr)
-    vix_data = fmp_get(VIX_ENDPOINT)
+    vix_data = fmp_get(VIX_ENDPOINT, {"symbol": VIX_SYMBOL})
     vix_quote = vix_data[0] if isinstance(vix_data, list) and vix_data else None
     vix_price = vix_quote.get("price") if vix_quote else None
     result["macro"]["VIX"] = {
@@ -176,8 +198,12 @@ def main() -> None:
         all_tickers.extend(group)
 
     print(f"Fetching {len(all_tickers)} macro tickers...", file=sys.stderr)
-    joined = ",".join(all_tickers)
-    quotes = fmp_get(f"quote/{joined}") or []
+    # stable 免费档批量 symbol 是付费特性（402），逐只拉取；单只失败自然进 missing_symbols
+    quotes: list[Any] = []
+    for symbol in all_tickers:
+        rows = fmp_get("quote", {"symbol": symbol})
+        if isinstance(rows, list):
+            quotes.extend(rows)
     quote_map = {
         quote["symbol"]: quote
         for quote in quotes

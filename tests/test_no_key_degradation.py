@@ -14,7 +14,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 class NoKeyDegradationTests(unittest.TestCase):
     def test_macro_fetcher_returns_empty_payload_without_fmp_key(self) -> None:
         env = os.environ.copy()
-        env.pop("FMP_API_KEY", None)
+        # 置空而非 pop：脚本 load_env_file 会从 config/daily-watchlist.env 补回
+        # 缺失的 key（dotenv 只跳过 os.environ 已存在的键）。空串既压住文件补回，
+        # 又让 main() 走 not-configured 降级分支——与「无可用钥匙」语义等价。
+        env["FMP_API_KEY"] = ""
         completed = subprocess.run(
             [sys.executable, "tools/daily-watch/scripts/fetch_macro_data.py"],
             cwd=REPO_ROOT,

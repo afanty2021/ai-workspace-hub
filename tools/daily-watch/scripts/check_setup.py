@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import re
 import shutil
 import sys
 from io import StringIO
@@ -206,7 +207,7 @@ def main() -> int:
                 import requests
 
                 response = requests.get(
-                    f"https://financialmodelingprep.com/api/v3/quote/AAPL?apikey={fmp_key}",
+                    f"https://financialmodelingprep.com/stable/quote?symbol=AAPL&apikey={fmp_key}",
                     timeout=10,
                 )
                 data = response.json()
@@ -218,7 +219,9 @@ def main() -> int:
                         "FMP_API_KEY", False, f"返回异常：{str(data)[:100]}"
                     )
             except Exception as exc:  # noqa: BLE001
-                all_pass &= check("FMP_API_KEY", False, f"连接失败：{exc}")
+                # requests 异常字符串内嵌完整 URL（apikey= 明文），落输出前掩码
+                err = re.sub(r"(apikey|api_token|token)=[^&\s\"']+", r"\1=***", str(exc))
+                all_pass &= check("FMP_API_KEY", False, f"连接失败：{err}")
 
         ts_token = usable_key("TUSHARE_TOKEN")
         if ts_token:
