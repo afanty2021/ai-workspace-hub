@@ -267,5 +267,26 @@ class EastmoneySecidContractTests(unittest.TestCase):
         )
 
 
+class ChangelogTopStructureTests(unittest.TestCase):
+    """12-09 评审 I-2：CHANGELOG 顶部结构锁。
+
+    2026-12-09 上游整枝合并时 git 自动合并恰好吃过一次 `## Unreleased` 标题，
+    本仓数百笔未发布条目被塞进上游 0.9.0 正式节的「### 安全」之后——记账纪律
+    静默降级而 freshness 契约照样绿（test_changelog_freshness 只读 git 历史、
+    不读文件内容，登记契约也只锁阈值串）。此锁保证未来任何合并/重排再弄乱
+    顶部结构时立即红。
+    """
+
+    def test_first_level2_heading_is_unreleased(self) -> None:
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        headings = [line for line in changelog.split("\n") if line.startswith("## ")]
+        self.assertTrue(headings, "CHANGELOG.md 没有任何二级标题")
+        self.assertEqual(
+            headings[0],
+            "## Unreleased",
+            "CHANGELOG.md 首个二级标题必须是 `## Unreleased`（本仓未发布条目的唯一载体）",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
