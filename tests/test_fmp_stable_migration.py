@@ -232,6 +232,34 @@ class SecretMaskingTests(unittest.TestCase):
         self.assertNotIn("SECRET123", buf.getvalue())
         self.assertIn("apikey=***", buf.getvalue())
 
+    def test_fm_log_masks_secrets_on_stderr(self) -> None:
+        # F8 锁（12-09 评审 r2 I1 三 sink 零锁）：log() 脱掉 sanitize 接线的
+        # 变异此前全量绿——函数级单测不经过 log() 这个真实出口。
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            fm.log("finnhub failed: http://x/hist?token=SECRET9&a=1")
+        err = buf.getvalue()
+        self.assertNotIn("SECRET9", err)
+        self.assertIn("token=***", err)
+
+    def test_macro_fmp_get_masks_token_shape(self) -> None:
+        # F7 锁（12-09 评审 r2 I1 三 sink 零锁）：macro 掩码表去 token= 的
+        # 变异此前全量绿——既有 macro 出口测试只打 apikey= 形态。
+        class FakeResponse:
+            def raise_for_status(self) -> None:
+                raise RuntimeError(
+                    "boom for url: http://x/stable/hist?token=TOK9&fmt=json"
+                )
+
+        buf = io.StringIO()
+        with patch("fetch_macro_data.FMP_API_KEY", "k0"), \
+             patch("fetch_macro_data.requests.get", return_value=FakeResponse()), \
+             redirect_stderr(buf):
+            data = fmd.fmp_get("hist", {"symbol": "AAPL"})
+        self.assertIsNone(data)
+        self.assertNotIn("TOK9", buf.getvalue())
+        self.assertIn("token=***", buf.getvalue())
+
 
 class SourceContractTests(unittest.TestCase):
     SCRIPTS = Path(__file__).resolve().parents[1] / "tools/daily-watch/scripts"

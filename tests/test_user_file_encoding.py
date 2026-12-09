@@ -10,9 +10,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/daily-watch/scripts"))
 
+from check_setup import load_env_file as setup_load_env_file  # noqa: E402
 from fetch_market_data import load_config as fetch_load_config  # noqa: E402
 from fetch_market_data import load_env_file as fetch_load_env_file  # noqa: E402
 from fetch_market_data import parse_watchlist  # noqa: E402
+from generate_daily_report import load_config as report_load_config  # noqa: E402
 from generate_daily_report import load_env_file as report_load_env_file  # noqa: E402
 from workspace_paths import read_user_text  # noqa: E402
 
@@ -21,9 +23,17 @@ STARTER = (
     / "tools/daily-watch/config-examples/daily-watchlist.watchlist.starter.md"
 )
 
-CONFIG_YAML = 'daily-watch:\n  trade_date: "2026-12-09"\n'
+# 12-09 评审 r2 I5：夹具必须含非 ASCII——纯 ASCII 文本 gb18030 编码后的字节与
+# UTF-8 完全相同，「GBK 腿」对编码回归零杀伤（空转锁）。值里放中文后，编码
+# 回退成 utf-8 硬编码读取会在 utf-16/gb18030 两腿直接抛 UnicodeDecodeError。
+CONFIG_YAML = (
+    'daily-watch:\n'
+    '  trade_date: "2026-12-09"\n'
+    '  operator: "中文管理员"\n'
+)
 ENV_KEY = "HUB_TEST_ENCODING_KEY"
-ENV_TEXT = f"{ENV_KEY}=abc123\n"
+ENV_VALUE = "abc123中文哨兵"
+ENV_TEXT = f"{ENV_KEY}={ENV_VALUE}\n"
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "gb18030"])
@@ -60,6 +70,34 @@ def test_fetch_load_config_reads_common_windows_encodings(
     target.write_bytes(CONFIG_YAML.encode(encoding))
     data = fetch_load_config(target)
     assert data["daily-watch"]["trade_date"] == "2026-12-09"
+    assert data["daily-watch"]["operator"] == "中文管理员"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "gb18030"])
+def test_report_load_config_reads_common_windows_encodings(
+    tmp_path: Path, encoding: str
+) -> None:
+    # 12-09 评审 r2 I4：上轮 I-1 点名五处调用点中 generate_daily_report.load_config
+    # 与 check_setup.load_env_file 两处只接线未补测——补齐同款参数化。
+    target = tmp_path / "daily-watchlist.yaml"
+    target.write_bytes(CONFIG_YAML.encode(encoding))
+    data = report_load_config(target)
+    assert data["daily-watch"]["trade_date"] == "2026-12-09"
+    assert data["daily-watch"]["operator"] == "中文管理员"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "gb18030"])
+def test_check_setup_load_env_reads_common_windows_encodings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str
+) -> None:
+    # check_setup.load_env_file 返回 None、直接写 os.environ（key 不在 environ
+    # 才写）——用独立新 key 观察副作用：文件真被读出且按正确编码解出值。
+    key = ENV_KEY + "_CHECKSETUP"
+    monkeypatch.delenv(key, raising=False)
+    target = tmp_path / "keys.env"
+    target.write_bytes(f"{key}={ENV_VALUE}\n".encode(encoding))
+    setup_load_env_file(target)
+    assert os.environ[key] == ENV_VALUE
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "gb18030"])
@@ -72,7 +110,7 @@ def test_report_load_env_file_reads_common_windows_encodings(
     target = tmp_path / "keys.env"
     target.write_bytes(ENV_TEXT.encode(encoding))
     values = report_load_env_file(target)
-    assert values[ENV_KEY] == "abc123"
+    assert values[ENV_KEY] == ENV_VALUE
     assert os.environ[ENV_KEY] == "sentinel"
 
 

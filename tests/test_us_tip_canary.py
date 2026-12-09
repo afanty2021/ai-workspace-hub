@@ -152,13 +152,133 @@ class StateAndFormatTests(unittest.TestCase):
             self._seed(root, [("2026-12-02", 0.9)])
             st2 = utc.tip_canary_state(root)
             self.assertFalse(st2["alarm"])
-            self.assertIn("正常", utc.format_tip_canary_section(st2))
+            # 12-09 评审 r2 I3 直锁：alarm=False 且前值 ≤0 时 alarm_2d 必须为
+            # False——去掉 alarm_now 前置门的变异曾被 assertIn("正常") 假锁
+            # （「正常」由月末信号片段满足，verdict 出处未被断言）。
+            self.assertFalse(st2["alarm_2d"])
+
+    def test_alarm_2d_requires_two_rows(self) -> None:
+        # 前置门另一腿：单行序列（prev_v=None）即使首行报警也不得判 2 日确认
+        with tempfile.TemporaryDirectory() as tmp:
+            self._seed(Path(tmp), [("2026-12-01", -0.5)])
+            st = utc.tip_canary_state(Path(tmp))
+            self.assertTrue(st["alarm"])
+            self.assertFalse(st["alarm_2d"])
+
+    def test_monthly_boundary_month_start_last_row(self) -> None:
+        # 12-09 评审 r2 同批零锁（A 席 M6）：末行恰为月初行时，月末信号必须
+        # 取上一个日历月的最后一行，而不是月初行自己。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed(root, [("2026-11-30", -1.0), ("2026-12-01", 0.5)])
+            st = utc.tip_canary_state(root)
+            self.assertEqual(st["monthly"], {"date": "2026-11-30", "value": -1.0})
+            self._seed(root, [("2026-12-02", 0.6)])
+            st2 = utc.tip_canary_state(root)
+            self.assertEqual(st2["monthly"], {"date": "2026-11-30", "value": -1.0})
+
+    def test_monthly_missing_when_no_prior_month(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed(root, [("2026-12-01", 0.5)])
+            st = utc.tip_canary_state(root)
+            self.assertIsNone(st["monthly"])
+            self.assertIn("月末信号暂缺", utc.format_tip_canary_section(st))
 
     def test_empty_degrades(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             st = utc.tip_canary_state(Path(tmp))
             self.assertEqual(st["state"], "empty")
             self.assertIn("序列为空", utc.format_tip_canary_section(st))
+
+
+class RenderDegradeTests(unittest.TestCase):
+    """render_tip_canary_section 降级契约（同 ERP/货币ETF 段语义；12-09 评审
+    r2 同批零锁 A 席 M11：日报段 `except Exception` 收窄的变异此前无锁）。"""
+
+    def test_state_failure_degrades_not_crashes(self) -> None:
+        from generate_daily_report import render_tip_canary_section
+
+        with patch("update_us_tip_canary.tip_canary_state",
+                   side_effect=RuntimeError("series boom")):
+            text = render_tip_canary_section()
+        self.assertIn("TIP 金丝雀读数本轮渲染失败", text)
+        self.assertIn("series boom", text)
+
+    def test_format_failure_degrades_not_crashes(self) -> None:
+        from generate_daily_report import render_tip_canary_section
+
+        with patch("update_us_tip_canary.format_tip_canary_section",
+                   side_effect=RuntimeError("render boom")):
+            text = render_tip_canary_section()
+        self.assertIn("TIP 金丝雀读数本轮渲染失败", text)
+        self.assertIn("render boom", text)
+
+    def test_module_import_failure_degrades_not_crashes(self) -> None:
+        from generate_daily_report import render_tip_canary_section
+
+        with patch.dict("sys.modules", {"update_us_tip_canary": None}):
+            text = render_tip_canary_section()
+        self.assertIn("TIP 金丝雀读数本轮渲染失败", text)
+        self.assertIn("update_us_tip_canary.py", text)
+
+
+class FetchTipClosesTests(unittest.TestCase):
+    """fetch_tip_closes fetch 层锁（12-09 评审 r2 m5）：过滤/tz 归一/
+    同日多段取末值/回补窗天数，此前零锁。"""
+
+    @staticmethod
+    def _hist() -> "object":
+        import pandas as pd
+
+        idx = pd.DatetimeIndex(
+            ["2026-12-05 09:30-05:00",   # Close=0 → 丢弃
+             "2026-12-08 09:30-05:00",   # 同日早段
+             "2026-12-08 16:00-05:00",   # 同日晚段 → 取末值
+             "2026-12-09 16:00-05:00"]
+        )
+        return pd.DataFrame({"Close": [0.0, 100.0, 101.5, 102.0]}, index=idx)
+
+    def test_filters_tz_and_same_day_last_wins(self) -> None:
+        import sys
+        import types
+
+        hist = self._hist()
+        seen: dict[str, object] = {}
+
+        class _Ticker:
+            def __init__(self, symbol: str) -> None:
+                self.symbol = symbol
+
+            def history(self, start=None, interval=None, auto_adjust=None):
+                seen["args"] = (start, interval, auto_adjust)
+                return hist
+
+        stub = types.ModuleType("yfinance")
+        stub.Ticker = _Ticker
+        with patch.dict(sys.modules, {"yfinance": stub}):
+            dates, closes = utc.fetch_tip_closes(start_days=800)
+        self.assertEqual(seen["args"], (
+            (date.today() - timedelta(days=800)).isoformat(), "1d", True))
+        self.assertEqual(dates, ["2026-12-08", "2026-12-09"])
+        self.assertEqual(closes, [101.5, 102.0])
+
+    def test_empty_history_raises(self) -> None:
+        import sys
+        import types
+
+        class _Ticker:
+            def __init__(self, symbol: str) -> None:
+                pass
+
+            def history(self, start=None, interval=None, auto_adjust=None):
+                return None
+
+        stub = types.ModuleType("yfinance")
+        stub.Ticker = _Ticker
+        with patch.dict(sys.modules, {"yfinance": stub}):
+            with self.assertRaises(RuntimeError):
+                utc.fetch_tip_closes()
 
 
 class MainTests(unittest.TestCase):
