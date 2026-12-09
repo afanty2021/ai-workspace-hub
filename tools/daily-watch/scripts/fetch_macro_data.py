@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 from datetime import datetime
 from io import StringIO
@@ -39,6 +38,7 @@ except ImportError:
     )
     sys.exit(1)
 
+from secret_mask import sanitize_secrets
 from workspace_paths import find_workspace_root, resolve_config_dir, resolve_env_path
 
 
@@ -93,11 +93,11 @@ def _stable_to_v3_rows(payload: Any) -> Any:
 
 
 def _mask_secrets(text: object) -> str:
-    """requests 异常字符串内嵌完整 URL（apikey= 明文）——落 stderr 前掩码。"""
-    out = str(text)
-    for param in ("apikey=", "api_token=", "token="):
-        out = re.sub(rf"{param}[^&\s\"']+", f"{param}***", out)
-    return out
+    """requests 异常字符串内嵌完整 URL（apikey= 明文）——落 stderr 前掩码。
+
+    12-09 评审 r2 m3：实现并入 secret_mask.sanitize_secrets（单一版本），
+    本别名保留避免动调用点。"""
+    return sanitize_secrets(text)
 
 
 def fmp_get(endpoint: str, params: dict[str, Any] | None = None) -> Any:

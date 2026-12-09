@@ -17,7 +17,9 @@
   序列尾部两行），数据层不做判读。
 - 仪表级降级（可研 §4.2）：拉取/计算失败=告警+ledger missing，**永远
   exit 0**、不阻塞 18:25 档前两条命令；连续 7 天失败由 cron 简报人工记
-  friction（与 update_damodaran_erp 同款容忍度）。
+  friction（与 update_damodaran_erp 同款容忍度）。exit 0 的边界=**运行时
+  数据/网络失败**：argparse 用法错 exit 2，``resolve_data_root``/import/
+  ``batch_ledger`` 失败发生在 try 外=非零退出（12-09 评审 r2 m4 注记）。
 - 复权漂移不变性：历史除息 retro 调整对除息日前整段价格乘同一常数，比值
   类读数不变；跨除息窗的 r 恰含一次分红且随新除息同缩放——append-only
   落盘是漂移稳定的（tests 锁尺度不变性）。
@@ -43,6 +45,8 @@ SOURCE_TAG = "yfinance-tip"
 YF_SYMBOL = "TIP"
 MONTHS: tuple[int, ...] = (1, 3, 6, 12)
 MIN_ROWS = 30  # 少于此行数不落读数（半程口径易误报；首跑 yfinance 800 天窗远超）
+TIP_STALE_DAYS = 7  # 日频源 7 天无新读数 = 通路或源异常，渲染显式标注（m2；ERP 段 45 天先例的日频版）
+TIP_GAP_NOTE_DAYS = 5  # 最近两行日期隔 >5 天 = 序列缺口，防抖语义降级为「最近两个可得读数」（m1）
 
 
 def _month_shift(day: str, months: int) -> str:
@@ -122,8 +126,18 @@ def update_tip(data_root: Path, *, start_days: int = 800,
     if len(dates) < MIN_ROWS:
         raise RuntimeError(
             f"TIP 有效 K 线不足 {MIN_ROWS} 行（实得 {len(dates)}），拒绝以半程口径落盘")
+    rows = compute_rows(dates, closes)
+    if not rows:
+        # I2（12-09 评审 r2）：MIN_ROWS 只挡取例行数——取到 ≥MIN_ROWS 行但
+        # 历史不足 12 个月（或锚全缺）时 compute_rows=[]，原实现 imported 0、
+        # missing 空、exit 0=静默成功，仪表盘无 missing 停更且人工计数不触发。
+        # 同族先例 update_crack_spread 对 0 行可算=退出码 1；这里 raise 进
+        # main 的 ledger missing（仪表级恒 exit 0 语义不变）。
+        raise RuntimeError(
+            f"TIP 可算行数为 0（取到 {len(dates)} 行有效 K 线，但无一行凑齐 "
+            f"{len(MONTHS)} 档月锚），拒绝静默停更")
     stats = {"imported": 0, "skipped": 0}
-    for row in compute_rows(dates, closes):
+    for row in rows:
         try:
             path = append_record(data_root, series=SERIES, name=SERIES_NAME,
                                  date=row["date"], value=row["value"],
@@ -140,43 +154,62 @@ def update_tip(data_root: Path, *, start_days: int = 800,
     return stats
 
 
-def tip_canary_state(data_root: Path) -> dict[str, Any]:
+def tip_canary_state(data_root: Path, today: date | None = None) -> dict[str, Any]:
     """读本地序列组装判读态（零网络，供日报渲染与 cron 简报共用）。
 
-    alarm_2d（D-B 防抖）=序列尾部**连续两行**（最近两个 TIP 交易日）13612U
+    alarm_2d（D-B 防抖）=序列尾部**最近两行**（最近两个可得读数）13612U
     均 ≤0；首行报警仅记「未确认」。monthly=最近一个已完成日历月的最后一行
-    （=论文口径的月度规范信号）。"""
+    （=论文口径的月度规范信号）。stale_days/gap_days 供渲染层加陈旧与缺口
+    注记（12-09 评审 r2 m1/m2/K3）。
+    防御注记（m10）：尾部取数依赖 show_series 的按 date 排序+判重——唯一
+    写手 append_record 已强制；绕过 append_record 的乱序写手会把文件序当
+    时序，value=null 的尾行被过滤=「回退前一行」读数语义。现状不构成 bug，
+    注记防未来写手。"""
     rows = show_series(data_root, SERIES)
     vals = [(str(r["date"]), float(r["value"]))
             for r in rows if r.get("value") is not None]
     if not vals:
         return {"state": "empty"}
     last_d, last_v = vals[-1]
-    prev_v = vals[-2][1] if len(vals) >= 2 else None
+    prev_d, prev_v = (vals[-2][0], vals[-2][1]) if len(vals) >= 2 else (None, None)
     alarm_now = last_v <= 0
     monthly = None
     for d, v in reversed(vals):
         if d < last_d[:7] + "-01":
             monthly = {"date": d, "value": v}
             break
+    ref_today = today or date.today()
+    stale_days = (ref_today - date.fromisoformat(last_d)).days
+    gap_days = ((date.fromisoformat(last_d) - date.fromisoformat(prev_d)).days
+                if prev_d is not None else None)
     return {"state": "ok", "asof": last_d, "value": last_v, "rows": len(vals),
             "alarm": alarm_now,
             "alarm_2d": bool(alarm_now and prev_v is not None and prev_v <= 0),
-            "monthly": monthly}
+            "monthly": monthly, "stale_days": stale_days, "gap_days": gap_days}
 
 
 def format_tip_canary_section(state: dict[str, Any]) -> str:
-    """日报段一行式：读数+防抖+月末信号+盲区注记（同 ERP/折溢价段语义）。"""
+    """日报段一行式：读数（读数截至+滞后注记，K3）+防抖（含缺口注记，m1）
+    +月末信号+陈旧标注（m2）+盲区注记（同 ERP/折溢价段语义）。"""
     if state.get("state") != "ok":
         return ("> TIP 金丝雀序列为空（尚未回补或写入端连续失败）；通路见 "
                 "`tools/daily-watch/scripts/update_us_tip_canary.py`。")
-    verdict = ("**报警（近两行 2 日确认）**" if state["alarm_2d"]
+    verdict = ("**报警（最近两行防抖确认）**" if state["alarm_2d"]
                else "报警·首日（2 日防抖中，D-B）" if state["alarm"] else "正常")
+    gap = state.get("gap_days")
+    if state["alarm_2d"] and gap is not None and gap > TIP_GAP_NOTE_DAYS:
+        # m1：序列缺口（更新失败日/停牌）时「连续 2 交易日」实为最近两个可得读数
+        verdict += f"（注：最近两行隔 {gap} 日缺口，实为最近两个可得读数确认）"
     m = state.get("monthly")
     monthly_txt = (f"；最近月末信号 {m['value']:+.2f}%（{m['date']}，"
                    f"{'报警' if m['value'] <= 0 else '正常'}）" if m else "；月末信号暂缺")
+    stale = state.get("stale_days")
+    stale_txt = (f"；**读数已 {stale} 天未更新，检查 TIP 档账本**"
+                 if stale is not None and stale > TIP_STALE_DAYS else "")
     return (f"- **TIP 通胀金丝雀（13612U）**：{state['value']:+.2f}%"
-            f"（asof {state['asof']}，yfinance 含息复权）→ {verdict}{monthly_txt}。"
+            f"（读数截至 {state['asof']} 美股收盘，yfinance 含息复权；"
+            "18:25 档更新、18:10 日报渲染常态滞后 ≤2 个美股交易日）→ "
+            f"{verdict}{monthly_txt}{stale_txt}。"
             "判读=嫌疑级不裁决（单灯盲区见 wiki/concepts/canary-asset.md："
             "通缩型/事件型不覆盖，与名义 10Y/HY OAS 同向才升级）。")
 

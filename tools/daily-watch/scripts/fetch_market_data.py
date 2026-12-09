@@ -26,6 +26,7 @@ from workspace_paths import (
 )
 
 from mootdx_source import fetch_mootdx_quote, fetch_mootdx_quotes, is_mootdx_ticker
+from secret_mask import sanitize_secrets
 
 # Windows 控制台可能默认 cp1252/GBK，统一 UTF-8 输出避免中文触发 UnicodeEncodeError
 for _stream in (sys.stdout, sys.stderr):
@@ -58,14 +59,7 @@ _YFINANCE_IMPORT_WARNING_EMITTED = False
 # requests 异常字符串内嵌完整请求 URL——FMP apikey= / Finnhub token= / EOD api_token=
 # 都是明文钥匙参数，落 stderr 前在中心打印点统一掩码（2026-12-09 stable 迁移实测
 # 402 错误把钥匙打进 stderr 后修根；含回环形态：degradations 的 error 字段同掩）。
-_SECRET_QUERY_PARAMS = ("apikey=", "api_token=", "token=")
-
-
-def sanitize_secrets(text: object) -> str:
-    out = str(text)
-    for param in _SECRET_QUERY_PARAMS:
-        out = re.sub(rf"{param}[^&\s\"']+", f"{param}***", out)
-    return out
+# 掩码正则单一实现在 secret_mask.py（12-09 评审 r2 m3 三份同构合一）。
 
 
 def log(message: str) -> None:
@@ -84,10 +78,13 @@ def _note_fetch_failure(ticker: str, source: str, reason: str) -> None:
 
     缓冲由 fetch_fallback_quote 激活（每个 worker 线程一个 ticker 一轮链），
     链收口时与「哪一环未命中」合并成 meta.quotes.degradations 条目。
+    入口单点过 sanitize_secrets（12-09 评审 r2 I1）：同一异常文本经 log() 已掩，
+    但 degradations[].reason 会原样进 stdout JSON 的 meta 副本——落盘面由
+    persist/run_archive 写入端兜底，stdout 面在这里掩。
     """
     buf = getattr(_DEG_LOCAL, "failures", None)
     if buf is not None:
-        buf.append((str(ticker), source, reason))
+        buf.append((str(ticker), source, sanitize_secrets(reason)))
 
 def load_config(config_path: Path) -> dict[str, Any]:
     data = yaml.safe_load(read_user_text(config_path)) or {}
@@ -2122,6 +2119,22 @@ def parse_requested_tickers(value: str) -> list[str]:
     return deduped
 
 
+def fmp_quote_tickers(watchlist: list[dict[str, str]]) -> list[str]:
+    """FMP 逐只 quote 的符号域门控（12-09 评审 r2 m8）：只服务个股行。
+
+    INDEX/FUT/FX/CMDTY 跨资产腿各有 keyless 专属源（东财环球/腾讯/新浪/
+    CNBC/FRED/mootdx），进 FMP 免费档只会 402 噪音+白耗配额；CN/.HK/.TDX
+    同前排除。market 字段缺失时保守保留（向后兼容裸 dict 调用方）。"""
+    skipped_markets = ("INDEX", "FUT", "FX", "CMDTY")
+    return [
+        item["ticker"]
+        for item in watchlist
+        if not item["ticker"].endswith(CN_SUFFIXES) and not item["ticker"].endswith(HK_SUFFIX)
+        and not item["ticker"].endswith(".TDX")  # 板块指数不在 FMP，白占批量额度
+        and item.get("market", "").strip().upper() not in skipped_markets
+    ]
+
+
 def build_snapshot(
     watchlist: list[dict[str, str]],
     api_key: str,
@@ -2132,12 +2145,7 @@ def build_snapshot(
     include_earnings: bool,
 ) -> dict[str, Any]:
     watchlist_map = {item["ticker"]: item for item in watchlist}
-    fmp_tickers = [
-        item["ticker"]
-        for item in watchlist
-        if not item["ticker"].endswith(CN_SUFFIXES) and not item["ticker"].endswith(HK_SUFFIX)
-        and not item["ticker"].endswith(".TDX")  # 板块指数不在 FMP，白占批量额度
-    ]
+    fmp_tickers = fmp_quote_tickers(watchlist)
     # A 股主源是 mootdx（TCP 无 Key，实时，覆盖 ETF）；tushare 降为首备用，
     # 只在主源路径没覆盖到时出手（.HK 票 mootdx 不服务，仍走 tushare 主源）。
     use_mootdx = mootdx_enabled(env)

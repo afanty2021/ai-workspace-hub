@@ -137,7 +137,7 @@ class StateAndFormatTests(unittest.TestCase):
             st = utc.tip_canary_state(root)
             self.assertTrue(st["alarm"] and st["alarm_2d"])
             self.assertEqual(st["monthly"], {"date": "2026-11-30", "value": -1.0})
-            self.assertIn("**报警（近两行 2 日确认）**",
+            self.assertIn("**报警（最近两行防抖确认）**",
                           utc.format_tip_canary_section(st))
 
     def test_single_day_alarm_pending_and_normal(self) -> None:
@@ -279,6 +279,80 @@ class FetchTipClosesTests(unittest.TestCase):
         with patch.dict(sys.modules, {"yfinance": stub}):
             with self.assertRaises(RuntimeError):
                 utc.fetch_tip_closes()
+
+
+class ZeroComputableRowsTests(unittest.TestCase):
+    """I2（12-09 评审 r2）：取到 ≥MIN_ROWS 行但历史不足 12 个月 → 0 可算行
+    必须 raise 进 ledger missing，不得静默成功（imported 0、missing 空、
+    exit 0 的停更形态）。"""
+
+    def _short_history(self) -> tuple[list[str], list[float]]:
+        dates, closes = _dense("2026-11-01", 40)  # 40 行 ≥ MIN_ROWS=30，无 12 个月锚
+        return dates, closes
+
+    def test_update_tip_raises_on_zero_computable_rows(self) -> None:
+        dates, closes = self._short_history()
+        self.assertGreater(len(dates), utc.MIN_ROWS)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(utc, "fetch_tip_closes", return_value=(dates, closes)):
+                with self.assertRaises(RuntimeError):
+                    utc.update_tip(Path(tmp))
+
+    def test_main_records_missing_and_stays_zero(self) -> None:
+        dates, closes = self._short_history()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(utc, "fetch_tip_closes", return_value=(dates, closes)), \
+                 patch("market_data_io.resolve_data_root", return_value=root):
+                code = utc.main([])
+            self.assertEqual(code, 0)  # 仪表级：恒 exit 0
+            self.assertFalse((root / "custom" / "us-tip-canary.jsonl").exists())
+            lines = (root / ".state" / "run-log.jsonl").read_text(
+                encoding="utf-8").splitlines()
+            self.assertTrue(any('"missing"' in x and "us-tip-canary" in x
+                                for x in lines if x.strip()))
+
+
+class StaleAndGapAnnotationTests(unittest.TestCase):
+    """m1/m2/K3（12-09 评审 r2）：读数截至注记、陈旧标注（>7 天）、
+    防抖确认的隔缺口注记（>5 天）。"""
+
+    def _seed(self, root: Path, rows: list[tuple[str, float]]) -> None:
+        for d, v in rows:
+            utc.append_record(root, series=utc.SERIES, name=utc.SERIES_NAME,
+                              date=d, value=v, unit="%", source=utc.SOURCE_TAG)
+
+    def test_stale_annotation_after_threshold(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed(root, [("2026-11-20", 0.5), ("2026-11-21", 0.4)])
+            st = utc.tip_canary_state(root, today=date(2026, 12, 9))
+            self.assertEqual(st["stale_days"], 18)
+            text = utc.format_tip_canary_section(st)
+            self.assertIn("读数截至 2026-11-21", text)  # K3：读数截至注记
+            self.assertIn("读数已 18 天未更新，检查 TIP 档账本", text)  # m2
+
+    def test_fresh_data_has_asof_note_but_no_stale_note(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed(root, [("2026-11-20", 0.5), ("2026-11-21", 0.4)])
+            st = utc.tip_canary_state(root, today=date(2026, 11, 24))
+            self.assertEqual(st["stale_days"], 3)
+            text = utc.format_tip_canary_section(st)
+            self.assertIn("读数截至 2026-11-21", text)
+            self.assertNotIn("未更新", text)
+
+    def test_gap_note_on_debounced_alarm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed(root, [("2026-11-20", -0.5), ("2026-12-01", -0.6)])
+            st = utc.tip_canary_state(root, today=date(2026, 12, 2))
+            self.assertTrue(st["alarm_2d"])
+            self.assertEqual(st["gap_days"], 11)
+            text = utc.format_tip_canary_section(st)
+            self.assertIn("**报警（最近两行防抖确认）**", text)
+            self.assertIn("隔 11 日缺口", text)  # m1：防抖语义降级注记
+            self.assertNotIn("读数已", text)  # stale_days=1，不触发陈旧
 
 
 class MainTests(unittest.TestCase):

@@ -8,12 +8,12 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
-import re
 import shutil
 import sys
 from io import StringIO
 from pathlib import Path
 
+from secret_mask import sanitize_secrets
 from workspace_paths import (
     read_user_text,
     CONFIG_FILE_CANDIDATES,
@@ -99,6 +99,28 @@ def load_env_file(env_file: Path) -> None:
         value = value.strip().strip('"').strip("'")
         if key and key not in os.environ:
             os.environ[key] = value
+
+
+def check_fmp_key(fmp_key: str) -> tuple[bool, str]:
+    """FMP_API_KEY 连通性自检（/stable/quote 单 symbol，不进批量额度）。
+
+    requests 异常字符串内嵌完整 URL（apikey= 明文），落输出前过
+    secret_mask.sanitize_secrets——12-09 评审 r2 F9：原内联 re.sub 是三份
+    同构掩码实现之一且零测试锁，抽函数并入 secret_mask 单一实现后补锁。"""
+    try:
+        import requests
+
+        response = requests.get(
+            f"https://financialmodelingprep.com/stable/quote?symbol=AAPL&apikey={fmp_key}",
+            timeout=10,
+        )
+        data = response.json()
+        if isinstance(data, list) and data and "symbol" in data[0]:
+            price = data[0].get("price", "?")
+            return True, f"可用（AAPL = ${price}）"
+        return False, f"返回异常：{str(data)[:100]}"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"连接失败：{sanitize_secrets(exc)}"
 
 
 def initialize_config(root: Path) -> list[Path]:
@@ -204,25 +226,8 @@ def main() -> int:
                 "未配置（可选；免费 Basic 功能有限，美股会尝试 Nasdaq 无 Key 降级源）",
             )
         else:
-            try:
-                import requests
-
-                response = requests.get(
-                    f"https://financialmodelingprep.com/stable/quote?symbol=AAPL&apikey={fmp_key}",
-                    timeout=10,
-                )
-                data = response.json()
-                if isinstance(data, list) and data and "symbol" in data[0]:
-                    price = data[0].get("price", "?")
-                    check("FMP_API_KEY", True, f"可用（AAPL = ${price}）")
-                else:
-                    all_pass &= check(
-                        "FMP_API_KEY", False, f"返回异常：{str(data)[:100]}"
-                    )
-            except Exception as exc:  # noqa: BLE001
-                # requests 异常字符串内嵌完整 URL（apikey= 明文），落输出前掩码
-                err = re.sub(r"(apikey|api_token|token)=[^&\s\"']+", r"\1=***", str(exc))
-                all_pass &= check("FMP_API_KEY", False, f"连接失败：{err}")
+            ok, msg = check_fmp_key(fmp_key)
+            all_pass &= check("FMP_API_KEY", ok, msg)
 
         ts_token = usable_key("TUSHARE_TOKEN")
         if ts_token:

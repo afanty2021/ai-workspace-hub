@@ -99,6 +99,11 @@ def _series_lock(data_root: Path, series: str) -> Iterator[None]:
 def append_record(data_root: Path, *, series: str, name: str, date: str, value: float,
                   unit: str, source: str, period: str | None = None,
                   note: str | None = None, overwrite: bool = False) -> Path:
+    """追加一行（同 date 计 hit 拒绝静默重写；--overwrite 才改写）。
+
+    性能注记（12-09 评审 r2 m9）：每行全文件读-改-写，300 行回补为 O(n²)
+    （实测 ~0.17 秒/行）——现量级可接受，未来万行级批量回补再换 append 流。
+    """
     _validate_series(series)
     value = float(value)
     if not math.isfinite(value):  # json.dumps 默认放行 NaN/inf 字面量（非标 JSON），一条毒行让 query_market 读整条 series 失败

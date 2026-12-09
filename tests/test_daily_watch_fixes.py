@@ -378,6 +378,54 @@ class SignalEvidenceTimingTests(unittest.TestCase):
         self.assertLess(macro_call, hook_call)
 
 
+class DegradationReasonMaskingTests(unittest.TestCase):
+    """I1（12-09 评审 r2）：降级链 reason 的凭据查询串必须单点掩码。
+
+    落盘面此前已 fail-closed（save_daily_snapshot/_append_prepared 整 payload
+    脱敏），缺口在 stdout JSON 的 meta.quotes.degradations[].reason 副本——
+    修复=_note_fetch_failure 入口过 sanitize_secrets。"""
+
+    def test_note_fetch_failure_masks_reason_at_entry(self) -> None:
+        import fetch_market_data as fmd
+
+        buf: list[tuple[str, str, str]] = []
+        fmd._DEG_LOCAL.failures = buf
+        try:
+            fmd._note_fetch_failure(
+                "AAPL", "finnhub", "conn fail: http://x/quote?token=SECRET9&a=1")
+        finally:
+            fmd._DEG_LOCAL.failures = None
+        self.assertEqual(
+            buf, [("AAPL", "finnhub", "conn fail: http://x/quote?token=***&a=1")])
+
+    def test_chain_degradation_reason_masked_end_to_end(self) -> None:
+        import fetch_market_data as fmd
+
+        def failing_nasdaq(ticker: str, market: str):
+            fmd._note_fetch_failure(
+                ticker, "nasdaq", "boom: http://x/hist?token=SECRET9&a=1")
+            return None
+
+        degs: list[dict] = []
+        quote = {"symbol": "^TNX", "price": 4.3, "source": "fred"}
+        with patch.object(fmd, "fetch_nasdaq_quote", side_effect=failing_nasdaq), \
+             patch.object(fmd, "fetch_nasdaq_index_quote", return_value=None), \
+             patch.object(fmd, "fetch_fred_series_quote", return_value=quote), \
+             patch.object(fmd, "fetch_eastmoney_global_quote", return_value=None), \
+             patch.object(fmd, "fetch_sina_global_quote", return_value=None), \
+             patch.object(fmd, "fetch_tencent_global_quote", return_value=None), \
+             patch.object(fmd, "fetch_cnbc_quote", return_value=None), \
+             patch.object(fmd, "fetch_sina_bond_quote", return_value=None), \
+             patch.object(fmd, "fetch_eastmoney_quote", return_value=None), \
+             patch.object(fmd, "fetch_tencent_quote", return_value=None), \
+             patch.object(fmd, "fetch_sina_quote", return_value=None):
+            result = fmd.fetch_fallback_quote(
+                {"ticker": "^TNX", "market": "INDEX"}, {"DISABLE_MOOTDX": "1"}, degs)
+        self.assertEqual(result, quote)
+        self.assertNotIn("SECRET9", str(degs))
+        self.assertIn("token=***", degs[0]["reason"])
+
+
 class FallbackDegradationMetaTests(unittest.TestCase):
     """4b meta.quotes.degradations：降级链每环结构化收集 {ticker, source_tried, reason, fallback}。"""
 

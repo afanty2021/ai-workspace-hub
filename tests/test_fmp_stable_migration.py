@@ -261,6 +261,103 @@ class SecretMaskingTests(unittest.TestCase):
         self.assertIn("token=***", buf.getvalue())
 
 
+class CheckSetupFmpKeyTests(unittest.TestCase):
+    """F9 锁（12-09 评审 r2 I1 三 sink 零锁之三）+m3 抽函数：check_fmp_key
+    连接失败路径的异常文本经 secret_mask 掩码后才落 check 输出。"""
+
+    @staticmethod
+    def _requests_stub(handler) -> "object":
+        import types
+
+        stub = types.ModuleType("requests")
+        stub.get = handler
+        return stub
+
+    def test_connection_error_output_masked(self) -> None:
+        import sys
+
+        import check_setup as cs
+
+        # 真实形态：requests.get 自身抛连接异常，异常字符串内嵌完整 URL
+        def _boom(*a, **k):
+            raise RuntimeError(
+                "conn fail for url: http://x/stable/quote?apikey=EK9&x=1")
+
+        stub = self._requests_stub(_boom)
+        with patch.dict(sys.modules, {"requests": stub}):
+            ok, msg = cs.check_fmp_key("k0")
+        self.assertFalse(ok)
+        self.assertIn("连接失败", msg)
+        self.assertNotIn("EK9", msg)
+        self.assertIn("apikey=***", msg)
+
+    def test_usable_key_reports_price(self) -> None:
+        import sys
+
+        import check_setup as cs
+
+        class FakeResponse:
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self):
+                return [dict(_STABLE_QUOTE_ROW)]
+
+        stub = self._requests_stub(lambda *a, **k: FakeResponse())
+        with patch.dict(sys.modules, {"requests": stub}):
+            ok, msg = cs.check_fmp_key("k0")
+        self.assertTrue(ok)
+        self.assertIn("AAPL = $184.31", msg)
+
+    def test_non_list_payload_reports_anomaly(self) -> None:
+        import sys
+
+        import check_setup as cs
+
+        class FakeResponse:
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self):
+                return {"error": "bad"}
+
+        stub = self._requests_stub(lambda *a, **k: FakeResponse())
+        with patch.dict(sys.modules, {"requests": stub}):
+            ok, msg = cs.check_fmp_key("k0")
+        self.assertFalse(ok)
+        self.assertIn("返回异常", msg)
+
+
+class FmpSymbolDomainGateTests(unittest.TestCase):
+    """m8（12-09 评审 r2）：FMP 逐只 quote 只服务个股行——INDEX/FUT/FX/
+    CMDTY 跨资产腿各有 keyless 专属源，进免费档只会 402 噪音+白耗配额。"""
+
+    @staticmethod
+    def _row(ticker: str, market: str) -> dict[str, str]:
+        return {"ticker": ticker, "market": market}
+
+    def test_cross_asset_legs_excluded(self) -> None:
+        rows = [
+            self._row("NVDA", "US"), self._row("TSM", "US"),
+            self._row("000660.KS", "KR"),
+            self._row("^GSPC", "INDEX"), self._row("^TNX", "INDEX"),
+            self._row("NQ00Y", "FUT"), self._row("HG00Y", "CMDTY"),
+            self._row("DX-Y.NYB", "FX"), self._row("XAUUSD=X", "CMDTY"),
+            self._row("CL=F", "CMDTY"), self._row("BZ=F", "CMDTY"),
+            self._row("HSTECH", "INDEX"),
+            self._row("600276.SH", "CN"), self._row("00883.HK", "HK"),
+            self._row("000300.TDX", "CN"),
+        ]
+        self.assertEqual(fm.fmp_quote_tickers(rows),
+                         ["NVDA", "TSM", "000660.KS"])
+
+    def test_market_field_case_insensitive_and_missing_kept(self) -> None:
+        self.assertEqual(
+            fm.fmp_quote_tickers([self._row("AAPL", "us"),
+                                  self._row("MSFT", "index")]),
+            ["AAPL"])  # index 小写同样排除；裸 dict 缺 market 保守保留
+
+
 class SourceContractTests(unittest.TestCase):
     SCRIPTS = Path(__file__).resolve().parents[1] / "tools/daily-watch/scripts"
 
@@ -273,7 +370,10 @@ class SourceContractTests(unittest.TestCase):
         self.assertNotIn("/api/v3/quote/AAPL", source)
 
     def test_check_setup_masks_connection_errors(self) -> None:
-        self.assertIn("apikey|api_token|token", self._source("check_setup.py"))
+        # 12-09 评审 r2 m3 后：掩码正则单一实现在 secret_mask，check_setup
+        # 只 import——内联 re.sub 三份同构之一已删除。
+        self.assertIn("from secret_mask import sanitize_secrets",
+                      self._source("check_setup.py"))
 
     def test_no_legacy_base_url_left_in_fmp_scripts(self) -> None:
         for name in ("fetch_market_data.py", "fetch_macro_data.py"):
