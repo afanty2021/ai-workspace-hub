@@ -127,6 +127,11 @@ echo "config_md_overlay=$CONFIG_MD  secrets_in_sandbox=$SECRETS  （后者须为
 # 盖不住「本地侧产物里嵌着含密钥 URL」的形态（首案=运行账本/日快照 missing 原因串里的
 # EODHD api_token）。只报文件数、绝不回显命中内容；只扫叠加面（克隆侧 tests 夹具里有假钥匙
 # 串，会污染信号）。用户拍板「存量先不动」期间 >0 不拦建——写入端已脱敏，存量清理后应归零。
+# 12-09 评审 D6/friction：12-07 落地的写入端脱敏把值掩成 `[REDACTED]`（保参数名便于排障），
+# 上面的粗扫把占位符也计命中→基线每交易日 +1、「归零即完成」信号到不了零。改两段式：
+# 文件命中粗样后，逐文件复核「存在一条值不是占位符的命中」才计 1（占位符-only 文件不计）。
+# 限制：同一行内「真值+占位符」混合的行按占位符行剔除（实践中不出现）；selfcheck 夹具
+# 两端对照=真值文件计 1、占位符-only 文件不计。
 CRED_SCAN=""
 for d in data hypothesis evidence output wiki workspace config; do
   [ -d "$SB/hub/$d" ] && CRED_SCAN="$CRED_SCAN $SB/hub/$d"
@@ -136,9 +141,21 @@ if [ -n "$CRED_SCAN" ]; then
   # shellcheck disable=SC2086 — 沙箱路径自建无空格，按词展开即各目录一个参数
   # 2026-12-07 复查 r2 M-2：去掉 2>/dev/null——grep 异常不得静默吞（零命中须自证纪律内化）；
   # 扫描只报数不拦建，夹具端到端 credential_hits_in_overlay=1 为阳性对照。
-  CRED_FILES=$(grep -rIlE '[?&][A-Za-z0-9_.-]*(api_?token|api_?key|token|secret|password|key|auth|credential)[A-Za-z0-9_.-]*=' $CRED_SCAN | wc -l | tr -d ' ')
+  CRED_PAT='[?&][A-Za-z0-9_.-]*(api_?token|api_?key|token|secret|password|key|auth|credential)[A-Za-z0-9_.-]*='
+  for _f in $(grep -rIlE "$CRED_PAT" $CRED_SCAN); do
+    # 第二段用 -c 计数不用 -q：-q 命中即提前退出，pipefail 下会把上游 grep 的
+    # SIGPIPE(141) 当成「无未脱敏命中」，大文件（28MB run-log）必现误判为占位符-only
+    # （12-09 真实仓验证抓出）；-c 消费全部输入，无早退竞态。
+    # 另有 grep -c 计数为 0 时 exit 1：本脚本 set -euo pipefail 下命令替换非零退出
+    # 会中止整个沙箱构建（selfcheck 夹具 redacted-only.csv 首个 kept=0 文件必现，
+    # 12-09 夹具验证抓出）；故尾部 || true——-c 已把计数写到 stdout，|| true 不改值。
+    _kept=$(grep -hE "$CRED_PAT" "$_f" | grep -cvE '=\[REDACTED\]($|[^A-Za-z0-9_.-])' || true)
+    if [ "${_kept:-0}" -gt 0 ]; then
+      CRED_FILES=$((CRED_FILES + 1))
+    fi
+  done
 fi
-echo "dsstore_removed=$DSSTORE  credential_hits_in_overlay=$CRED_FILES  （后者只报数不拦建：存量先不动拍板；命中文件清单可用同款 grep 自查，不得整行摘录）"
+echo "dsstore_removed=$DSSTORE  credential_hits_in_overlay=$CRED_FILES  （后者只报数不拦建：存量先不动拍板，占位符 [REDACTED] 不计；命中文件清单可用同款 grep 自查，不得整行摘录）"
 
 check_file() {
   # $1=相对路径

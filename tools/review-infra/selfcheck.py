@@ -133,6 +133,10 @@ def make_fixture(root: Path) -> tuple[Path, str]:
     sha = _git(main, "rev-parse", "HEAD")
     _write(main / "output/research/a.md", "local report\n")
     _write(main / "data/x/y.csv", "a,b\nurl=https://demo.invalid?api_token=FAKEDEMO0000\n")  # I-12：凭据样式扫描须命中 1
+    _write(
+        main / "data/redacted-only.csv",
+        "url=https://demo.invalid?api_token=[REDACTED]&fmt=json\n",
+    )  # 12-09 D6：写入端脱敏占位符-only 文件不得计入（两端对照的另一端）
     _write(main / "data/.DS_Store", "")  # A-M8：叠加剔除须报 1
     _write(main / "config/secret.env", "TOKEN=never-copy\n")
     _write(main / "config/secret.yaml", "key: never-copy\n")
