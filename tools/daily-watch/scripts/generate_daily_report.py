@@ -102,6 +102,20 @@ def _persist_market_data_hook(market_data: dict[str, Any],
         log(f"Warning: persist hook failed (report continues): {exc}")
 
 
+def _export_hub_market_hook(workspace_root: Path) -> None:
+    """看板「市场」页行情快照导出钩子（hub-ui 行情适配器）：失败永不阻塞日报，只 log warning。
+
+    读刚落盘的日快照 + 本地序列库 → output/daily-watch/market-data.json（export_hub_market.py）。
+    持久化钩子失败时这里导出的是上一份快照（页面按行显示行情日，不冒充当日）。
+    """
+    try:
+        import export_hub_market
+
+        export_hub_market.export_hub_market(workspace_root)
+    except Exception as exc:  # noqa: BLE001
+        log(f"Warning: hub market export failed (report continues): {exc}")
+
+
 def fetch_macro_or_degrade(workspace_root: Path, enabled: bool) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """宏观抓取 + 失败降级（实施评审 #1）：macro 崩只丢宏观段，不连坐市场数据落盘。
 
@@ -1434,6 +1448,7 @@ def main() -> int:
     # 宏观失败只降级不连坐（实施评审 #1，见 fetch_macro_or_degrade）。
     macro_data, macro_meta = fetch_macro_or_degrade(workspace_root, modules["macro"])
     _persist_market_data_hook(market_data, macro_meta=macro_meta)
+    _export_hub_market_hook(workspace_root)
     movers = market_data.get("movers") or []
     earnings = market_data.get("earnings") or []
     hypothesis_enabled, auto_writeback = hypothesis_settings(config)

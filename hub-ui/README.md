@@ -55,7 +55,7 @@ $env:HUB_WORKSPACE_ROOT = "C:\path\to\workspace"
 npm start
 ```
 
-本地行情读取 `output/daily-watch/market-data.json`。可保存 `fetch_market_data.py` 的 JSON 输出到该路径，或由现有流程生成；UI 自身不抓取行情。支持其中的 `quotes`、`meta.fetched_at`、`ticker`、`price`、`change_pct`、`source` 与 `tradeDate`；多周期走势只有输入快照含相应数据时才显示。没有行情文件时仍能阅读日报。价格保留来源的原币口径。（**本 fork 现状标注**，2026-12-09 评审 I-7：`fetch_market_data.py` 输出的涨跌字段是 `changesPercentage`，而市场页读 `chg_1D/5D/1M/3M` 或 `change_pct`——照本节保存 fetch 输出时价格/日期/来源显示、涨跌列为空；本仓也没有 market-data.json 的生产 cron。要出涨跌需另写字段适配器，已挂 review-queue。）
+本地行情读取 `output/daily-watch/market-data.json`。可保存 `fetch_market_data.py` 的 JSON 输出到该路径，或由现有流程生成；UI 自身不抓取行情。支持其中的 `quotes`、`meta.fetched_at`、`ticker`、`price`、`change_pct`、`source` 与 `tradeDate`；多周期走势只有输入快照含相应数据时才显示。没有行情文件时仍能阅读日报。价格保留来源的原币口径。（**本 fork 的生成方式**，2026-12-10；2026-12-09 评审 I-7 的「涨跌列为空」标注由此作废：`tools/daily-watch/scripts/export_hub_market.py` 用本仓自己的行情数据生成这份文件——`generate_daily_report.py` 每次生成日报后自动导出，也可手动 `python tools/daily-watch/scripts/export_hub_market.py`（只重投影已落盘的数据、**不抓行情**，要新报价就重跑日报；`--stdout` 只看不写）。价格、名称、当日涨跌、来源、行情日取自最新日快照 `data/market/daily/<日期>.json`（本仓 `fetch_market_data.py` 的输出），5D/1M/3M、距 MA20/MA60、走势取自本地序列库：口径是行情日之前第 5/20/60 根交易日收盘，序列不复权；历史不足的窗口显示「—」。价位与序列量级不符的票（如 562800）多周期留空、来源列注明。顶部「行情 <日期>」是最新行情日，不是导出日；「仓位」列本仓没有数据源，恒为「—」。上游在途分支 `market-quotes`（东财源）走的也是「日报存快照」这条路，reader 认的是同一份 schema。）
 
 ## 连接已有 Cockpit
 

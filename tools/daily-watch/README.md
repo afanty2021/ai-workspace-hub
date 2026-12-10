@@ -379,6 +379,7 @@ DISABLE_MOOTDX=
 | `sync_hypothesis.py` | 扫描 hypothesis/ 下的假设文件，输出状态汇总 | 终端输出 |
 | `trade_stats.py` | 读取 portfolio/trades.csv 计算交易统计 | 终端输出 |
 | `price_windows.py <ticker>` | 区间涨跌（5D/20D/60D/120D/250D/YTD）与年内峰谷、最近几根 bar 的回源读数，带基准日（本地 series，零网络） | 终端输出（Markdown；`--json` 原始读数） |
+| `export_hub_market.py` | 看板「市场」页行情快照：最新日快照 + 本地序列库 → `output/daily-watch/market-data.json`（日报生成后自动跑；`--stdout` 只看不写、`--snapshot` 指定快照；见下「看板行情快照」） | JSON（路径/行数/行情日）到 stdout |
 | `feishu_notify.py --check` | 飞书推送配置只读诊断（不发送） | 终端输出 |
 | `feishu_notify.py --file <报告.md>` | 把日报 Markdown 推到飞书（卡片优先、超长分片、账本去重） | JSON 到 stdout |
 
@@ -459,6 +460,21 @@ python3 tools/daily-watch/scripts/check_setup.py
 - 板块指数为通达信自编指数（非交易所/申万口径），引用需标 TDX；交易所核心指数（index/series/）为裸 6 位码文件名（000001=上证指数 与个股 000001.SZ 平安银行靠目录区分），source 同为 mootdx-index。
 - 存储满配约 1GB（market 3 年 ~650MB + finance 148 期 ~300MB + sector ~120MB）；退市票文件冻结不删、单调慢涨；文件无校验和，单文件损坏的恢复手段 = 该票 `--backfill` 重拉。
 - DuckDB 视图对坏行置 NULL（ignore_errors）：max(date) 类聚合不受影响，count(*) 会把 torn 行计入。
+
+### 看板行情快照（hub-ui「市场」页）
+
+`hub-ui` 的市场页只读 `output/daily-watch/market-data.json`，由 `export_hub_market.py` 用本仓数据生成
+（`generate_daily_report.py` 在持久化钩子之后自动调用，失败只告警不阻塞日报）。手动跑只重投影已落盘的快照与序列，**不抓行情**——
+要新报价就重跑日报。数据源与口径：
+
+- 价格、名称、当日涨跌（来源自报 `changesPercentage`）、来源、行情日 ← 最新日快照 `market/daily/<日期>.json` 的 `payload.quotes`。
+- 5D/1M/3M、距 MA20/MA60、30 点走势 ← 本地序列库（零网络）：`.TDX` 板块指数读 `sector/series/`（权威批量写者；
+  `market/series/` 下的同名影子只有快照级二十来行），裸 000/399 指数读 `index/series/`，其余读 `market/series/`。
+- ND = 快照价 / 行情日之前第 N 根收盘 − 1（N=5/20/60，与日报 5d/20d 列、流动性仪表同口径）；基准只取严格早于行情日的
+  bar（收盘后与盘中导出同一公式）；序列不复权，窗内含除权日时多周期读数失真；历史不足置空不估算。
+- 量级守卫：相邻价比 ≥2.5 判断裂，窗口置空、来源列留痕（562800 等 TDX 56xxxx 段 ×10 价位）。写入端 `UNIT_BREAK_RATIO`
+  是 10×，叠上当日真实涨跌后拦不住 9.85 这类（快照 6.72 vs 序列 0.682）。
+- `generated_at` = 行里最大的行情日（页面顶部日期标签取它，不写导出时刻）；快照 `meta`（降级 reason 可能含密钥）不进输出。
 
 ### CLI 示例
 

@@ -39,7 +39,7 @@ Agent 首次使用时检查上述条件，缺什么补什么。
    ```bash
    python3 tools/daily-watch/scripts/generate_daily_report.py
    ```
-3. 持久化钩子自动落 data/（失败不阻塞日报）；引用外链文章时 agent 顺手 `save_news_snapshot.py --input <临时md>` 存原文
+3. 持久化钩子自动落 data/，随后自动导出看板行情快照 `output/daily-watch/market-data.json`（hub-ui「市场」页读它；两步失败都不阻塞日报）；引用外链文章时 agent 顺手 `save_news_snapshot.py --input <临时md>` 存原文
 4. 脚本输出报告骨架到 `output/daily-watch/YYYY-MM/YYYY-MM-DD.md`
 5. Agent 用 websearch 补充新闻：异动原因、财报反应、行业动态。叙述里引用的历史价位与区间累计涨跌（「N 日前高点」「三日累计」）必须回源 `python3 tools/daily-watch/scripts/price_windows.py <ticker>`（或 series 查询）的输出，不得凭记忆或转抄旧报告（2026-12-04 max 评审 I-7：mover 行曾写序列里不存在的「12-01 高点 146.70」）。
 6. Agent 扫描 `hypothesis/H*.md`。可确认的行情/财报信号先写入 `evidence/YYYY-MM/`，再把证据 ID 引用到相关假设；主题匹配仍只提示，不自动造证据。登记前判业务时点与可得时点，跨时区按当期实际偏移填 `available_at`（三时点口径见 `system/integrations/object-model.md`）。**异动票若无 entity 档案或档案 >90 天未更新，除登记证据外在报告尾注提示「开一次轻量 screen」——价格信号先行的反向通道（Q-20261109-03）**
@@ -71,6 +71,7 @@ Longbridge Skill/CLI 是独立 Agent 扩展，不是 `tools/daily-watch/` 的内
 | 日报 | `output/daily-watch/YYYY-MM/YYYY-MM-DD.md` |
 | 盘前日报 | `output/daily-watch/YYYY-MM/YYYY-MM-DD-premarket.md`（8:35 cron 自动生成：隔夜美股/商品快照+A 股要闻+池内公告；**不写 series、不建证据卡、不写 active-context、不 git 提交**，账本走 run_archive --kind watch，**严禁占用收盘日报路径**；2026-11-11 用户批准新建、11-12 首跑；账本 close 后同款飞书推送，`--file` 指向 `-premarket.md`，2026-12-03 接线） |
 | 独立证据 | `evidence/YYYY-MM/E-*.md` |
+| 看板行情快照 | `output/daily-watch/market-data.json`（`generate_daily_report.py` 收盘日报后自动导出〔`export_hub_market.py`：最新日快照 + 本地序列库，hub-ui「市场」页只读它〕；行情随每份收盘日报更新，页面是历史快照非实时。`export_hub_market.py` 只重投影已落盘的快照与序列、**不抓行情**——要新报价就重跑日报；口径见 `tools/daily-watch/README.md`） |
 | 假设证据 | `hypothesis/H*.md`（只追加证据引用） |
 | 长期结论 | `wiki/explorations/`（可选沉淀） |
 
