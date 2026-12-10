@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "system" / "scripts"))
 import check_commit_health as cch  # noqa: E402
@@ -36,12 +38,13 @@ def _make_default_test_files(root: Path) -> None:
 
 def test_main_exit_code_follows_worst_commit(tmp_path, monkeypatch, capsys):
     _make_default_test_files(tmp_path)
+    monkeypatch.setattr(cch, "resolve_pytest_python", lambda explicit=None: (sys.executable, "测试桩"))
     monkeypatch.setattr(cch, "list_commits",
                         lambda repo, base, head: [("aaa0001", "feat: a"), ("bbb0002", "fix: b"), ("ccc0003", "docs: c")])
     fake = {"aaa0001": {"pytest": "8 passed in 0.05s", "ruff": "—", "ok": True},
             "bbb0002": {"pytest": "1 failed, 7 passed in 0.08s", "ruff": "—", "ok": False},
             "ccc0003": {"pytest": "8 passed in 0.05s", "ruff": "—", "ok": True}}
-    monkeypatch.setattr(cch, "check_commit", lambda sha, repo, tests, ruff=False: fake[sha])
+    monkeypatch.setattr(cch, "check_commit", lambda sha, repo, tests, ruff=False, python=None: fake[sha])
     monkeypatch.setattr(cch, "_git", lambda repo, *a: str(tmp_path))
     assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~3"]) == 1
     out = capsys.readouterr().out
@@ -118,11 +121,12 @@ def test_full_flag_runs_whole_tests_dir(tmp_path, monkeypatch, capsys):
     # 改成忽略 --full（恒跑缺省档）原全量绿。锁：--full 时 check_commit 收到
     # ["tests"]；--full 与 --tests 并给时 --full 优先；tests/ 目录缺失照 fail-fast。
     seen: list = []
+    monkeypatch.setattr(cch, "resolve_pytest_python", lambda explicit=None: (sys.executable, "测试桩"))
     monkeypatch.setattr(cch, "list_commits",
                         lambda repo, base, head: [("aaa0001", "feat: a")])
     monkeypatch.setattr(cch, "_git", lambda repo, *a: str(tmp_path))
     monkeypatch.setattr(cch, "check_commit",
-                        lambda sha, repo, tests, ruff=False: seen.append(tests) or
+                        lambda sha, repo, tests, ruff=False, python=None: seen.append(tests) or
                         {"pytest": "9 passed in 0.05s", "ruff": "—", "ok": True})
     (tmp_path / "tests").mkdir()
     assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1", "--full"]) == 0
@@ -169,3 +173,164 @@ def test_check_commit_distinguishes_green_and_red_commits_in_a_real_repo(tmp_pat
     # worktree 已清理：仓库里只剩主工作树
     assert subprocess.run(["git", "worktree", "list"], cwd=repo, check=True,
                           capture_output=True, text=True).stdout.count("\n") == 1
+
+
+# —— 解释器自认 + 跳过数守卫（2026-12-10：裸 python3=Homebrew 缺依赖，--full 档
+# ~70 发被跳过仍报绿；用户拍板「让脚本自己认准解释器」）——
+
+def test_pytest_cmd_takes_interpreter_as_first_element():
+    # 解释器必须是 cmd[0]：逐提交检查跑在哪个解释器下由它唯一决定
+    cmd = cch.pytest_cmd("/x/envs/Quant-3.11/bin/python", ["tests/test_a.py"])
+    assert cmd[0] == "/x/envs/Quant-3.11/bin/python" and cmd[1:3] == ["-m", "pytest"]
+
+
+def test_skipped_count_parses_pytest_summaries():
+    assert cch.skipped_count("1602 passed, 47 skipped, 1 warning, 48 subtests passed in 71.06s") == 47
+    assert cch.skipped_count("1674 passed, 12 skipped in 318.42s") == 12
+    assert cch.skipped_count("8 passed in 0.05s") == 0
+    assert cch.skipped_count("1 failed, 7 passed in 0.08s") == 0
+    assert cch.skipped_count("") == 0
+
+
+def test_resolve_pytest_python_explicit_validated_not_silently_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(cch, "_conda_env_candidates", lambda: [])
+    good = tmp_path / "py-good"
+    good.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(cch, "_python_has_pytest", lambda p: True)
+    py, origin = cch.resolve_pytest_python(str(good))
+    assert py == str(good) and "显式" in origin
+
+    # 显式指定非法必须报错，不得静默回退 sys.executable（假合规路径）
+    with pytest.raises(ValueError, match="不存在"):
+        cch.resolve_pytest_python(str(tmp_path / "nope"))
+    monkeypatch.setattr(cch, "_python_has_pytest", lambda p: False)
+    with pytest.raises(ValueError, match="import pytest"):
+        cch.resolve_pytest_python(str(good))
+
+    # 显式 > 自动发现（席 A 变异 M3 缺口补：候选存在时显式指定仍须赢）
+    cand = tmp_path / "envs" / cch.QUANT_ENV / "bin" / "python"
+    cand.parent.mkdir(parents=True)
+    cand.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(cch, "_conda_env_candidates", lambda: [cand])
+    monkeypatch.setattr(cch, "_python_has_pytest", lambda p: True)
+    py, origin = cch.resolve_pytest_python(str(good))
+    assert py == str(good) and "显式" in origin
+
+
+def test_resolve_pytest_python_auto_discovery_and_fallback(tmp_path, monkeypatch):
+    cand = tmp_path / "envs" / cch.QUANT_ENV / "bin" / "python"
+    cand.parent.mkdir(parents=True)
+    cand.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    # 候选通过校验 → 采用并注明来源
+    monkeypatch.setattr(cch, "_conda_env_candidates", lambda: [cand])
+    monkeypatch.setattr(cch, "_python_has_pytest", lambda p: True)
+    monkeypatch.setattr(sys, "executable", "/fake/caller-python")
+    py, origin = cch.resolve_pytest_python(None)
+    assert py == str(cand) and "自动发现" in origin
+
+    # 候选即调用方解释器本身 → 不谎报「已切换」
+    monkeypatch.setattr(sys, "executable", str(cand))
+    _, origin = cch.resolve_pytest_python(None)
+    assert "调用方解释器即" in origin
+
+    # 首个候选 import pytest 失败 → 落到下一个可用候选（逐个校验，不是取第一个存在的文件）
+    other = tmp_path / "envs2" / cch.QUANT_ENV / "bin" / "python"
+    other.parent.mkdir(parents=True)
+    other.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "executable", "/fake/caller-python")
+    monkeypatch.setattr(cch, "_conda_env_candidates", lambda: [tmp_path / "nope" / "python", other])
+    monkeypatch.setattr(cch, "_python_has_pytest", lambda p: Path(p) == other)
+    py, origin = cch.resolve_pytest_python(None)
+    assert py == str(other) and "自动发现" in origin
+
+    # 全部候选不可用 → 回退调用方解释器（CI 等无本机 conda 环境行为与旧版一致）
+    monkeypatch.setattr(cch, "_python_has_pytest", lambda p: False)
+    py, origin = cch.resolve_pytest_python(None)
+    assert py == "/fake/caller-python" and "回退" in origin
+
+
+def test_check_commit_records_skipped_count(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (repo / "README.md").write_text("seed\n", encoding="utf-8")
+    git("add", "README.md")
+    git("commit", "-q", "-m", "chore: seed")
+
+    # 真链路：check_commit 从 pytest 摘要里数出 skipped
+    (repo / "test_one.py").write_text(
+        "import pytest\n\n@pytest.mark.skip\ndef test_skipped():\n    assert True\n",
+        encoding="utf-8")
+    git("add", "test_one.py")
+    git("commit", "-q", "-m", "feat: one skip")
+    sha = cch._git(repo, "rev-parse", "--short", "HEAD")
+    res = cch.check_commit(sha, repo, ["test_one.py"])
+    assert res["skipped"] == 1 and res["ok"] is True
+
+
+def test_main_flags_suspicious_skips_exit_3_with_release_valve(tmp_path, monkeypatch, capsys):
+    # 跳过数守卫：绿但 skipped ≥ 20 = 解释器缺依赖的假绿，必须非零退出；
+    # --allow-skips 显式放行（与 --allow-empty 同款）；红笔仍按 exit 1 优先。
+    _make_default_test_files(tmp_path)
+    monkeypatch.setattr(cch, "resolve_pytest_python", lambda explicit=None: (sys.executable, "测试桩"))
+    monkeypatch.setattr(cch, "list_commits", lambda repo, base, head: [("aaa0001", "feat: a")])
+    monkeypatch.setattr(cch, "_git", lambda repo, *a: str(tmp_path))
+    cases = {
+        "suspect": {"pytest": "1602 passed, 47 skipped, 1 warning in 71.06s", "ruff": "—", "skipped": 47, "ok": True},
+        "normal": {"pytest": "1674 passed, 12 skipped in 318.42s", "ruff": "—", "skipped": 12, "ok": True},
+        "boundary20": {"pytest": "1600 passed, 20 skipped in 300s", "ruff": "—", "skipped": 20, "ok": True},
+        "boundary19": {"pytest": "1600 passed, 19 skipped in 300s", "ruff": "—", "skipped": 19, "ok": True},
+        "red": {"pytest": "1 failed, 1600 passed, 47 skipped in 71.06s", "ruff": "—", "skipped": 47, "ok": False},
+    }
+    holder = {"cur": "suspect"}
+    monkeypatch.setattr(cch, "check_commit",
+                        lambda sha, repo, tests, ruff=False, python=None: dict(cases[holder["cur"]]))
+
+    holder["cur"] = "suspect"
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1"]) == 3
+    out = capsys.readouterr().out
+    assert "[跳过异常]" in out and "--python" in out and "--allow-skips" in out and "⚠跳47" in out
+
+    holder["cur"] = "suspect"
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1", "--allow-skips"]) == 0
+
+    holder["cur"] = "normal"
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1"]) == 0
+
+    holder["cur"] = "boundary20"   # 恰等于阈值判可疑（锁 >=，> 会漏等值形态）
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1"]) == 3
+    assert "⚠跳20" in capsys.readouterr().out   # render 侧标记与守卫同阈值（席 A 变异 M4 缺口补）
+
+    holder["cur"] = "boundary19"
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1"]) == 0
+
+    holder["cur"] = "red"          # 红笔优先：红 + 跳过异常仍是 exit 1
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~1"]) == 1
+    assert "红 1 笔" in capsys.readouterr().out
+
+
+def test_mixed_range_red_precedence_over_suspicious_skips(tmp_path, monkeypatch, capsys):
+    # 12-10 max 评审席 A I-1：混跑形态（区间内绿可疑笔 + 红笔并存）首版 suspects 先行
+    # 返回 3，把红信号降级成警告退出码——锁「红笔 exit 1 优先」在混跑下成立。
+    _make_default_test_files(tmp_path)
+    monkeypatch.setattr(cch, "resolve_pytest_python", lambda explicit=None: (sys.executable, "测试桩"))
+    monkeypatch.setattr(cch, "list_commits",
+                        lambda repo, base, head: [("aaa0001", "feat: a"), ("bbb0002", "fix: b")])
+    monkeypatch.setattr(cch, "_git", lambda repo, *a: str(tmp_path))
+    cases = {
+        "aaa0001": {"pytest": "1600 passed, 47 skipped, 1 warning in 71.06s", "ruff": "—", "skipped": 47, "ok": True},
+        "bbb0002": {"pytest": "1 failed, 1599 passed in 80.02s", "ruff": "—", "skipped": 0, "ok": False},
+    }
+    monkeypatch.setattr(cch, "check_commit",
+                        lambda sha, repo, tests, ruff=False, python=None: dict(cases[sha]))
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~2"]) == 1
+    out = capsys.readouterr().out
+    assert "红 1 笔：bbb0002" in out and "⚠跳47" in out
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~2", "--allow-skips"]) == 1

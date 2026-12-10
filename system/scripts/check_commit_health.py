@@ -10,6 +10,15 @@ r5 I-6）；同族前科见 friction-log 2026-11-11 / 11-12 / 11-14。CI 只跑 
     python system/scripts/check_commit_health.py --ruff           # 每笔再跑 ruff（需已安装）
     python system/scripts/check_commit_health.py --full           # 每笔再跑全量测试（慢）
 
+解释器自认（2026-12-10 用户拍板「以后用 conda 解释器调它，让脚本自己认准解释器」）：
+脚本原本用 sys.executable 起 pytest——调用方 python3 是谁，pytest 就是谁。实测裸
+python3=Homebrew 3.15 缺 duckdb/tushare/openpyxl/torch/mootdx，--full 档约 70 发依赖型
+测试被跳过仍报绿（同一提交 8e3ff72：Homebrew 1602 passed/47 skipped vs conda 干净检出
+1674 passed/12 skipped）。修根=解析顺序 显式 --python > 自动发现 conda env
+Quant-3.11（CONDA_EXE 推导 + 常见安装位）> 回退 sys.executable；命中候选须
+`import pytest` 通过才采用。另设跳过数守卫：绿笔 skipped ≥ 20（本仓全量正常 ≈11-12）
+判「绿但可疑」非零退出（--allow-skips 显式放行，与 --allow-empty 同款——静默绿=假合规路径）。
+
 每笔默认跑 tests/test_changelog_freshness.py（CHANGELOG 契约）、
 tests/test_knowledge_index_consistency.py（知识索引一致性，Q-20261126-15④）、
 tests/test_registration_contract.py（kind 枚举+序列三文档登记，2026-11-28 评审
@@ -26,6 +35,7 @@ I-12 修根——b7c15e5 的 registration 红笔缺省档与 --ruff 档都抓不
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -36,6 +46,12 @@ from pathlib import Path
 DEFAULT_TESTS = ["tests/test_changelog_freshness.py", "tests/test_knowledge_index_consistency.py",
                  "tests/test_registration_contract.py", "tests/test_repository_contract.py"]
 
+# —— 解释器自认（2026-12-10）——
+QUANT_ENV = "Quant-3.11"
+# 本仓全量正常跳过 ≈11-12（conda 主检出 / CI）；解释器缺可选依赖时 ≈47（2026-12-10 实测）。
+# 缺省档只跑 4 个契约测试文件、几乎无跳过，守卫只在 --full 档真实起作用。
+SKIP_SUSPECT_MIN = 20
+
 # Windows 本地裸跑、非 UTF-8 模式下读中文提交信息会 cp1252 解码炸（与 CI 首跑 Windows
 # 腿编码族同根，ce88e74 修根同款；2026-11-26 max 评审 M-14）——所有 text 子进程显式 utf-8。
 _TEXT_KWARGS = dict(capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -43,6 +59,60 @@ _TEXT_KWARGS = dict(capture_output=True, text=True, encoding="utf-8", errors="re
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=repo, check=True, **_TEXT_KWARGS).stdout.strip()
+
+
+def _conda_env_candidates(env_name: str = QUANT_ENV) -> list[Path]:
+    """conda env 的 python 候选位：CONDA_EXE 推导优先，再补常见安装位（posix/Windows 两种布局）。"""
+    bases: list[Path] = []
+    conda_exe = os.environ.get("CONDA_EXE")
+    if conda_exe:
+        # <base>/bin/conda → <base>
+        bases.append(Path(conda_exe).resolve().parents[1])
+    bases += [Path.home() / "miniconda3", Path.home() / "anaconda3",
+              Path("/opt/homebrew/Caskroom/miniconda/base"),
+              Path("/opt/miniconda3"), Path("/usr/local/Caskroom/miniconda/base")]
+    rels = (("envs", env_name, "bin", "python"), ("envs", env_name, "python.exe"))
+    return [base.joinpath(*rel) for base in bases for rel in rels]
+
+
+def _python_has_pytest(path: Path) -> bool:
+    try:
+        run = subprocess.run([str(path), "-c", "import pytest"], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return run.returncode == 0
+
+
+def resolve_pytest_python(explicit: str | None = None) -> tuple[str, str]:
+    """返回 (pytest 解释器路径, 来源说明)。显式 --python > conda env 自动发现 > sys.executable。
+
+    自动发现只认「文件存在且 import pytest 通过」的候选；都不满足时回退调用方解释器
+    （CI 等没有本机 conda 的环境行为与旧版一致）。显式指定非法时抛 ValueError，由 main
+    转 ap.error。
+    """
+    if explicit:
+        p = Path(explicit).expanduser()
+        if not p.is_file():
+            raise ValueError(f"--python 指定的解释器不存在: {p}")
+        if not _python_has_pytest(p):
+            raise ValueError(f"--python 指定的解释器 import pytest 失败: {p}")
+        return str(p), "显式指定"
+    for cand in _conda_env_candidates():
+        if cand.is_file() and _python_has_pytest(cand):
+            if cand.resolve() == Path(sys.executable).resolve():
+                return str(cand), f"调用方解释器即 conda env {QUANT_ENV}"
+            return str(cand), f"自动发现 conda env {QUANT_ENV}（调用方解释器缺依赖会整批跳过，已切换）"
+    return sys.executable, f"未发现 conda env {QUANT_ENV}，回退调用方解释器"
+
+
+def skipped_count(summary: str) -> int:
+    m = re.search(r"(\d+) skipped", summary)
+    return int(m.group(1)) if m else 0
+
+
+def pytest_cmd(python: str, tests: list[str]) -> list[str]:
+    """pytest 命令行；解释器必须是第 0 个元素——逐提交检查跑在哪个解释器下由它唯一决定。"""
+    return [python, "-m", "pytest", *tests, "-q", "-p", "no:cacheprovider", "--tb=line"]
 
 
 def default_base(repo: Path) -> str:
@@ -76,8 +146,9 @@ def ruff_summary(rc: int, text: str) -> str:
     return f"{m.group(1)} 错" if m else f"rc={rc}"
 
 
-def check_commit(sha: str, repo: Path, tests: list[str], *, ruff: bool = False) -> dict:
-    """在 detached worktree 里检出 sha，跑 tests（与可选 ruff），返回 {"pytest": 摘要, "ruff": 摘要, "ok": bool}。"""
+def check_commit(sha: str, repo: Path, tests: list[str], *, ruff: bool = False,
+                 python: str | None = None) -> dict:
+    """在 detached worktree 里检出 sha，跑 tests（与可选 ruff），返回 {"pytest": 摘要, "ruff": 摘要, "skipped": 数, "ok": bool}。"""
     tmp = Path(tempfile.mkdtemp(prefix="commit-health-"))
     wt = tmp / "wt"
     try:
@@ -87,10 +158,12 @@ def check_commit(sha: str, repo: Path, tests: list[str], *, ruff: bool = False) 
         # 否则逐提交检查会被「文件不存在」的收集错误整体打红（Q-20261126-15④）。
         existing = [t for t in tests if (wt / t).exists()]
         if not existing:
-            return {"pytest": f"（指定测试在该提交尚不存在，跳过：{' '.join(tests)}）", "ruff": "—", "ok": True}
-        cmd = [sys.executable, "-m", "pytest", *existing, "-q", "-p", "no:cacheprovider", "--tb=line"]
-        run = subprocess.run(cmd, cwd=wt, **_TEXT_KWARGS)
-        out = {"pytest": pytest_summary(run.stdout + "\n" + run.stderr), "ruff": "—", "ok": run.returncode == 0}
+            return {"pytest": f"（指定测试在该提交尚不存在，跳过：{' '.join(tests)}）", "ruff": "—",
+                    "skipped": 0, "ok": True}
+        run = subprocess.run(pytest_cmd(python or sys.executable, existing), cwd=wt, **_TEXT_KWARGS)
+        summary = pytest_summary(run.stdout + "\n" + run.stderr)
+        out = {"pytest": summary, "ruff": "—", "skipped": skipped_count(summary),
+               "ok": run.returncode == 0}
         if ruff:
             if shutil.which("ruff") is None:
                 out["ruff"] = "未安装"
@@ -107,7 +180,10 @@ def check_commit(sha: str, repo: Path, tests: list[str], *, ruff: bool = False) 
 def render(rows: list[tuple[str, str, dict]]) -> str:
     lines = [f"{'提交':<10}{'pytest':<44}{'ruff':<10}判定  标题"]
     for sha, subject, res in rows:
-        lines.append(f"{sha:<10}{res['pytest'][:42]:<44}{res['ruff']:<10}{'绿' if res['ok'] else '红'}    {subject[:60]}")
+        verdict = "绿" if res["ok"] else "红"
+        if res.get("skipped", 0) >= SKIP_SUSPECT_MIN:
+            verdict += f"⚠跳{res['skipped']}"
+        lines.append(f"{sha:<10}{res['pytest'][:42]:<44}{res['ruff']:<10}{verdict}    {subject[:60]}")
     red = [sha for sha, _, res in rows if not res["ok"]]
     lines.append(f"\n共 {len(rows)} 笔；红 {len(red)} 笔{'：' + ' '.join(red) if red else ''}")
     return "\n".join(lines)
@@ -122,6 +198,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ruff", action="store_true", help="每笔再跑 ruff check system tools tests")
     ap.add_argument("--allow-empty", action="store_true",
                     help="显式放行空区间（缺省区间为空通常=已全部推送，确属无需检查时用）")
+    ap.add_argument("--python", default=None,
+                    help=f"pytest 用的解释器；缺省自动发现 conda env {QUANT_ENV}，找不到再回退调用方解释器")
+    ap.add_argument("--allow-skips", action="store_true",
+                    help=f"显式放行「绿但跳过 ≥{SKIP_SUSPECT_MIN}」的可疑笔（解释器缺依赖时跳过会暴增，静默绿=假合规）")
     ap.add_argument("--repo", default=None, type=Path, help="仓库路径，缺省=当前目录所在仓库")
     args = ap.parse_args(argv)
     # 复查 r2（2026-11-26 席 A M-2）：`--base ""` 空串此前走 default_base 解析出缺省基点、
@@ -151,14 +231,34 @@ def main(argv: list[str] | None = None) -> int:
     if missing_now:
         print(f"指定测试路径在当前树不存在（打错字或已删？）: {missing_now}", file=sys.stderr)
         return 2
+    # 解释器自认只解析一次，来源打进报告头——「跑在哪个解释器下」必须可见，
+    # 否则 Homebrew 缺依赖整批跳过的假绿没有第一现场（2026-12-10 实案）。
+    try:
+        pytest_python, py_origin = resolve_pytest_python(args.python)
+    except ValueError as exc:
+        ap.error(str(exc))
+    print(f"pytest 解释器：{pytest_python}（{py_origin}）")
     rows = []
     for sha, subject in commits:
-        res = check_commit(sha, repo, tests, ruff=args.ruff)
+        res = check_commit(sha, repo, tests, ruff=args.ruff, python=pytest_python)
         rows.append((sha, subject, res))
         print(f"  {sha} {'绿' if res['ok'] else '红'}  {res['pytest'][:60]}", file=sys.stderr)
     print(f"逐提交健康检查 {base}..{args.head}（每笔跑：{' '.join(tests)}{' + ruff' if args.ruff else ''}）")
     print(render(rows))
-    return 1 if any(not res["ok"] for _, _, res in rows) else 0
+    red = any(not res["ok"] for _, _, res in rows)
+    if red:
+        # 红笔优先于跳过守卫：混跑形态（区间内红笔+绿可疑笔并存）首版因 suspects 先行
+        # 返回 3、把更严重的红信号降级成警告退出码（12-10 max 评审席 A 探针抓出）。
+        return 1
+    suspects = [sha for sha, _, res in rows if res["ok"] and res.get("skipped", 0) >= SKIP_SUSPECT_MIN]
+    if suspects and not args.allow_skips:
+        print(f"\n[跳过异常] {' '.join(suspects)} 绿但跳过 ≥{SKIP_SUSPECT_MIN}"
+              f"（本仓全量正常跳过 ≈11-12）：解释器多半缺可选依赖（如裸 python3=Homebrew），"
+              f"依赖型测试被整批跳过仍报绿。\n"
+              f"装好 conda env {QUANT_ENV} 后脚本会自动发现并切换；或用 --python 指定全量解释器；"
+              f"确属环境受限用 --allow-skips 放行。")
+        return 3
+    return 0
 
 
 if __name__ == "__main__":
