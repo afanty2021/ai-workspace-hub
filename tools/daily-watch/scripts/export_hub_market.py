@@ -17,10 +17,14 @@ chg_1D·5D·1M·3M / spark / ma20_dev / ma60_dev），UI 自身不抓行情、�
 - 走势 = as_of 前最近 29 根收盘 + 快照价（30 个点）。
 - 序列不复权（series 原样）：窗内含除权除息日时多周期读数失真。相邻价比 ≥2.5 或 ≤1/2.5 判为
   量级断裂（×10 口径坑 / 单位错；写入端单位守卫是 10×，叠上真实涨跌后拦不住 9.85 这类），
-  窗口内含断裂的读数置 null、来源列留痕——宁缺勿假。
+  窗口内含断裂的读数置 null、来源列留痕——接缝断裂（快照价 vs 序列）与窗内断裂（序列自身）
+  都留痕，宁缺勿假。
 - 数据不足（入池晚、新序列）的窗口置 null，不估算。
 - generated_at = rows 中最大的 as_of 日期：页面顶部「行情 <日期>」标签取它——写导出时刻会把
-  盘前/周末导出标成当天，与实际价格日期不符；导出时刻另记 exported_at。
+  盘前/周末导出标成当天，与实际价格日期不符。as_of 全缺时退而取快照的 fetched_at（这批价格的
+  抓取时刻），两者都没有才写导出时刻；导出时刻另记 exported_at。
+- 落点固定 output/daily-watch/market-data.json——hub-ui reader 只读这里，不跟旧工作区的
+  日报目录（daily-watchlist-reports/）走；日报本身仍按 resolve_reports_dir 落旧目录。
 
 安全：日快照 meta.degradations[].reason 历史上嵌过含密钥的整条 URL（2026-12-07 I-12：写入端
 已脱敏、存量未清）。本导出只投影白名单字段，meta 一律不进 market-data.json。
@@ -50,9 +54,10 @@ from market_data_io import (
 )
 from mootdx_source import log
 from price_windows import series_path
-from workspace_paths import find_workspace_root, resolve_market_data_dir, resolve_reports_dir
+from workspace_paths import REPORTS_DIR, find_workspace_root, resolve_market_data_dir
 
 OUTPUT_NAME = "market-data.json"
+HUB_MARKET_PATH = REPORTS_DIR / OUTPUT_NAME   # hub-ui reader（market-reader.ts）硬编码只读这一条
 SNAPSHOT_DIR = Path("market") / "daily"  # 相对 data_root（= <workspace>/data，见 resolve_market_data_dir）
 SNAPSHOT_NAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
 SERIES_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -61,9 +66,13 @@ MA_WINDOWS = (("ma20_dev", 20), ("ma60_dev", 60))
 SPARK_POINTS = 30
 # 量级断裂判据：相邻价比 ≥2.5 或 ≤1/2.5。写入端单位守卫是 10×（market_data_io.UNIT_BREAK_RATIO），
 # 这里收紧——×10 口径坑叠上当日真实涨跌后比值落到 10 以内（562800：快照 6.72 vs 序列 0.682
-# = 9.85），10× 拦不住；本池合法相邻比值的上界是 20% 涨跌停 ≈ 1.25，2.5 两侧都留足余量。
+# = 9.85），10× 拦不住。2.5 不是从「20% 涨跌停 ≈ 1.25」推出来的：序列不复权，除权日的相邻比
+# 可以远超涨跌停——池内实测最大合法相邻比 1.58（688256.SH 2026-05-07 1868.0 → 05-08 1182.53），
+# 近 60 根窗内的合法最大约 1.20。2.5 取的是「高于近窗合法最大、低于 ×10 坑叠涨跌后的下界」
+# 之间的经验余量（2026-12-10 max 评审 r3 席 A I-2 勘正；原注释称上界 1.25 与事实不符）。
 SCALE_MISMATCH_RATIO = 2.5
-SCALE_NOTE = "价位与序列量级不符，多周期留空"
+SCALE_NOTE = "价位与序列量级不符，多周期留空"       # 接缝断裂：快照价 vs as_of 前最后一根收盘
+SERIES_BREAK_NOTE = "序列内量级断裂，多周期留空"     # 窗内断裂：序列自身某相邻两根差一个量级
 BENCHMARK_MARKET = "INDEX"  # 快照 market 字段=指数的票进页面顶部基准条（行内照旧保留）
 CALIBER = {
     "windows": "5D=5、1M=20、3M=60 根交易日；ND = 快照价 / 行情日之前第 N 根收盘 − 1",
@@ -121,8 +130,9 @@ def _scale_broken(points: Sequence[float]) -> bool:
 
     写入端单位守卫用 10×（market_data_io.UNIT_BREAK_RATIO），这里收紧到 2.5×：
     ① ×10 坑叠上当日真实涨跌后比值会落到 10 以内（562800 首案：快照 6.72 vs 序列 0.682
-       = 9.85），10× 拦不住；② 本池合法相邻比值的上界是 20% 涨跌停 ≈ 1.25（科创/创业），
-       2.5 两侧都留足余量。快照价与 as_of 前最后一根收盘的接缝也算相邻一对。
+       = 9.85），10× 拦不住；② 阈值的依据见 SCALE_MISMATCH_RATIO 处注释——不复权序列的
+       合法相邻比在除权日可到 1.58（池内实测），近窗合法最大约 1.20，2.5 是两者之外的经验
+       余量，不是从涨跌停上界推出的。快照价与 as_of 前最后一根收盘的接缝也算相邻一对。
     """
     return any(
         left / right >= SCALE_MISMATCH_RATIO or right / left >= SCALE_MISMATCH_RATIO
@@ -176,21 +186,33 @@ def build_row(quote: dict[str, Any], prior: Sequence[float], as_of: str | None) 
     points = [*prior, price]
     row["price"] = price
     row["chg_1D"] = _pct(_finite(quote.get("changesPercentage")))
+    series_broken = False   # 窗内断裂（不含接缝）：读数置空之外还要在来源列留痕
     for key, window in WINDOWS:
         base = prior[-window] if len(prior) >= window else None
-        broken = base is None or _scale_broken(points[-(window + 1):])
-        row[key] = None if broken else _pct((price / base - 1) * 100)
+        broken = base is not None and _scale_broken(points[-(window + 1):])
+        series_broken = series_broken or broken
+        row[key] = None if base is None or broken else _pct((price / base - 1) * 100)
     for key, window in MA_WINDOWS:
         span = points[-window:]
-        row[key] = (None if len(span) < window or _scale_broken(span)
+        broken = len(span) >= window and _scale_broken(span)
+        series_broken = series_broken or broken
+        row[key] = (None if len(span) < window or broken
                     else _pct((price / (sum(span) / window) - 1) * 100))
     spark = points[-SPARK_POINTS:]
+    spark_broken = len(spark) >= 2 and _scale_broken(spark)
     row["spark"] = ([round(point, 4) for point in spark]
-                    if len(spark) >= 2 and not _scale_broken(spark) else [])
+                    if len(spark) >= 2 and not spark_broken else [])
+    note = None
     if prior and _scale_broken(points[-2:]):
         # 快照价与序列差一个量级（如 TDX 对沪市 56xxxx 段 ETF 的 ×10 价位）：多周期已全部
         # 置空，来源列留痕——价位按来源原样显示，同日报 SOURCE_CALIBER_NOTES 披露惯例
-        row["source"] = f"{row['source'] or '未知来源'}（{SCALE_NOTE}）"
+        note = SCALE_NOTE
+    elif series_broken or spark_broken:
+        # 序列自身在某两根之间差一个量级：接缝正常、5D 之类短窗可能照常出数，但跨过断裂的
+        # 窗口被置空——不留痕的话页面上只是「几列是空的」，看不出是数据断裂还是历史不足
+        note = SERIES_BREAK_NOTE
+    if note:
+        row["source"] = f"{row['source'] or '未知来源'}（{note}）"
     return row
 
 
@@ -211,10 +233,14 @@ def build_market_data(snapshot: dict[str, Any], data_root: Path, *,
     exported = exported_at or datetime.now().astimezone().isoformat(timespec="seconds")
     meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
     quotes_meta = meta.get("quotes") if isinstance(meta.get("quotes"), dict) else {}
+    fetched_at = _text(snapshot.get("fetched_at")) or _text(meta.get("fetched_at"))
     return {
-        "generated_at": as_of_days[-1] if as_of_days else exported,
+        # 行情日标签的取用顺序：最大 as_of > 快照抓取时刻 > 导出时刻。as_of 全缺时直接写导出时刻，
+        # 会把「今天重新导出的一份旧快照」标成今天（2026-12-10 max 评审 r3 席 A M-1）——
+        # fetched_at 才是这批价格的时间；reader 只在 generated_at 非空时才显示，故最后仍兜导出时刻。
+        "generated_at": as_of_days[-1] if as_of_days else (fetched_at or exported),
         "exported_at": exported,
-        "fetched_at": _text(snapshot.get("fetched_at")) or _text(meta.get("fetched_at")),
+        "fetched_at": fetched_at,
         "snapshot": snapshot_file,
         "source_ok": bool(valid),
         "quotes_state": _text(quotes_meta.get("state")),
@@ -253,11 +279,19 @@ def load_market_data(workspace_root: Path, snapshot_path: Path | None = None) ->
 
 def export_hub_market(workspace_root: Path, output: Path | None = None,
                       snapshot_path: Path | None = None) -> Path | None:
-    """导出到 output/daily-watch/market-data.json（原子写）；没有日快照返回 None、不建空文件。"""
+    """导出到 output/daily-watch/market-data.json（原子写）；没有日快照返回 None、不建空文件。
+
+    落点固定不跟 resolve_reports_dir：旧工作区有 daily-watchlist-reports/ 时日报写在那里，但
+    hub-ui reader 硬编码只读 output/daily-watch/market-data.json——写去旧目录等于写成功而页面
+    永远读不到、且无告警（2026-12-10 max 评审 r3 席 A I-1）。
+    """
     data = load_market_data(workspace_root, snapshot_path)
     if data is None:
         return None
-    target = output or resolve_reports_dir(workspace_root) / OUTPUT_NAME
+    target = output or workspace_root / HUB_MARKET_PATH
+    if output is None and (workspace_root / "daily-watchlist-reports").is_dir():
+        log("Note: 本工作区日报落在旧目录 daily-watchlist-reports/；看板行情快照固定写 "
+            f"{HUB_MARKET_PATH.as_posix()}（hub-ui 只读这里）")
     atomic_write_text(target, json.dumps(data, ensure_ascii=False, indent=1))
     log(f"看板行情快照：{target}（{len(data['rows'])} 行，行情日 {data['generated_at']}）")
     return target
@@ -275,14 +309,19 @@ def main(argv: list[str] | None = None) -> int:
     workspace_root = (Path(args.workspace_root).resolve() if args.workspace_root
                       else find_workspace_root(Path(__file__).resolve().parent))
     snapshot_path = Path(args.snapshot).resolve() if args.snapshot else None
-    if args.stdout:
-        data = load_market_data(workspace_root, snapshot_path)
-        if data is None:
+    try:
+        if args.stdout:
+            data = load_market_data(workspace_root, snapshot_path)
+            if data is None:
+                return 1
+            print(json.dumps(data, ensure_ascii=False, indent=1))
+            return 0
+        target = export_hub_market(workspace_root, Path(args.output) if args.output else None, snapshot_path)
+        if target is None:
             return 1
-        print(json.dumps(data, ensure_ascii=False, indent=1))
-        return 0
-    target = export_hub_market(workspace_root, Path(args.output) if args.output else None, snapshot_path)
-    if target is None:
+    except (OSError, ValueError) as exc:  # json.JSONDecodeError 是 ValueError 的子类
+        # 坏快照/读不了的文件：一行可读错误 + 非零退出，不甩 traceback（库函数照旧抛错，由调用方决定）
+        print(f"看板行情导出失败：{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     written = json.loads(target.read_text(encoding="utf-8"))
     print(json.dumps({"market_data_path": str(target), "rows": len(written["rows"]),

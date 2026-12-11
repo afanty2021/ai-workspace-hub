@@ -10,7 +10,7 @@ max 评审席位用的三件套。2026-12-05 之前每次评审都落 `/tmp/coor
 | `build_sandbox.sh` | 沙箱搭建：主检出的本地克隆 + APFS clone 叠加 gitignored 本地侧面，密钥不叠，带自检 |
 | `guard_selftest.py` | 护栏自检：拦截面必须抛 `REVIEW_NONET`、回环与 AF_UNIX 必须放行；**必须带护栏跑** |
 | `selfcheck.py` | 一键自检五项（护栏带/不带、`guarded.sh`、脚本语法、夹具仓实搭） |
-| `../../tests/test_review_infra.py` | 6 例测试，复用 `selfcheck.py` 的检查函数 |
+| `../../tests/test_review_infra.py` | 10 例测试，复用 `selfcheck.py` 的检查函数；另含自检探针地址的保留段源码锁（`guard_selftest.py` 代码串里的 IP 须在 RFC 5737 段、`HOST_*` 须 `.invalid`） |
 
 ## 标准流程
 
@@ -58,7 +58,23 @@ wc -l "$SB/nonet.log"               # 须为 0 行；非 0 = 有命令尝试过�
   即便解析回环地址也拦（2026-12-07 复查 r2 M-3 补注；方向安全=过度拦截，现测试面未触反向解析）。
   判定顺序是**先按 `ipaddress.ip_address` 解析再判回环**：解析不出 IP 的主机名一律拦——
   `127.evil.com` 这类伪装主机名借 `startswith("127.")` 过闸的形态已被堵死（2026-12-07 I-6，
-  guard_selftest 有专门一发）。
+  guard_selftest 有专门一发，探针名为保留域名 `127.evil.invalid`）。
+- **自检探针用保留段地址（2026-12-10 修根）**：`guard_selftest.py` 的探针 IP 一律取 RFC 5737 TEST-NET
+  （`192.0.2.1` / `198.51.100.1` / `203.0.113.1`）、域名取 RFC 2606 `.invalid`，直连探针带 2 秒超时。
+  理由：「未加载即退出」只挡得住护栏缺席，挡不住**护栏在却坏了**——而那正是自检要抓的形态；探针若写真实
+  公网地址，护栏一失守自检自己就成了外联源（首案：12-10 协调者跑「恒豁免」变异，旧探针对
+  93.184.216.34:80 / 223.5.5.5:53 发起了真实连接尝试，本机有东财域 IP 封禁在身）。
+  **变异验证不要跑「让护栏整体失效」的变异**（恒豁免、删包装）——那等于无护栏跑自检；「护栏失效能否被
+  检出」留给 CI 或隔离网络环境。
+- **AF_UNIX 容缺与豁免的写法（Q-20261209-11）**：Windows 的 `socket` 没有 `AF_UNIX`——护栏用模块级
+  `_AF_UNIX = getattr(socket, "AF_UNIX", None)` 容缺（硬引会在包装函数里抛 `AttributeError`）。豁免只作
+  豁免不作闸门（`_exempt_unix`：平台有 AF_UNIX **且**本 socket 是 UNIX 域才豁免，其余一律过闸）——
+  Windows 上豁免恒假，connect/connect_ex/sendto 三面照常检查。首版把豁免写成了闸门条件
+  （`_AF_UNIX is not None and family != _AF_UNIX`），Windows 上恒假=三面整体短路成永不检查，CI 实测
+  真外联 `TimeoutError(10060)` + 双 `[LEAK]`（`6fae09a` 引入、`c2ab113` 修根）。**这个取反在 POSIX 上
+  行为等价，本机其余用例全过、证不出来**；`guard_selftest.py` 末段的「模拟 Windows AF_UNIX 缺席」三面
+  （重绑 `sitecustomize._AF_UNIX=None` 后 connect/connect_ex/sendto 须 `REVIEW_NONET`，finally 还原）
+  是它在任何平台能红的唯一本地锁（2026-12-10 评审席 B 复合变异实证：删模拟 + 回灌取反 → rc=0 零 LEAK）。
 - **不拦**（任务书须另行禁止）：curl/wget 等子进程的外联、`sendmsg`、原始套接字、
   **`import _socket` 直用 C 层类型**（`_socket.socket.connect` 仍是原始实现；包装只换
   `socket.socket` 层——guard_selftest 首行恰好借这一点探测护栏是否加载，2026-12-07 A-I4①
@@ -95,6 +111,8 @@ wc -l "$SB/nonet.log"               # 须为 0 行；非 0 = 有命令尝试过�
 - `cp -c`（APFS clonefile）只在 macOS 同卷可用；脚本自动探测，不可用回退普通拷贝并打印原因。
 - `--expect-list` 会去掉每行全部空白，不要写带空格的路径。
 - 账号级限额下三席串行、不并发（评审协调者纪律，脚本不管）。
+- 改护栏的 `_AF_UNIX` / `_exempt_unix` 逻辑后必跑 `guard_selftest.py`（含末段缺席模拟）——Windows 腿的错
+  在 macOS 上没有任何其余测试会红（`6fae09a` / `c2ab113`，Q-20261209-11）。
 
 ## 自检
 

@@ -12,9 +12,9 @@ r5 I-6）；同族前科见 friction-log 2026-11-11 / 11-12 / 11-14。CI 只跑 
 
 解释器自认（2026-12-10 用户拍板「以后用 conda 解释器调它，让脚本自己认准解释器」）：
 脚本原本用 sys.executable 起 pytest——调用方 python3 是谁，pytest 就是谁。实测裸
-python3=Homebrew 3.15 缺 duckdb/tushare/openpyxl/torch/mootdx，--full 档约 70 发依赖型
-测试被跳过仍报绿（同一提交 8e3ff72：Homebrew 1602 passed/47 skipped vs conda 干净检出
-1674 passed/12 skipped）。修根=解析顺序 显式 --python > 自动发现 conda env
+python3=Homebrew 3.15 缺 duckdb/tushare/openpyxl/torch/mootdx，--full 档依赖型测试
+整批跳过仍报绿（同一提交 8e3ff72：Homebrew 1602 passed/47 skipped vs conda 干净检出
+1674 passed/12 skipped——少过 72 发，其中 35 发表现为 skipped 增量）。修根=解析顺序 显式 --python > 自动发现 conda env
 Quant-3.11（CONDA_EXE 推导 + 常见安装位）> 回退 sys.executable；命中候选须
 `import pytest` 通过才采用。另设跳过数守卫：绿笔 skipped ≥ 20（本仓全量正常 ≈11-12）
 判「绿但可疑」非零退出（--allow-skips 显式放行，与 --allow-empty 同款——静默绿=假合规路径）。
@@ -75,20 +75,30 @@ def _conda_env_candidates(env_name: str = QUANT_ENV) -> list[Path]:
     return [base.joinpath(*rel) for base in bases for rel in rels]
 
 
+_PROBE = "import pytest, sys; print('PYTEST_OK', sys.version_info[:2])"
+
+
 def _python_has_pytest(path: Path) -> bool:
+    """候选须「真的执行了 Python 且 import pytest 通过」：看 stdout 里的标记，不只看返回码。
+
+    只看返回码时 `/usr/bin/true` 也能过（它对任何参数都 exit 0、什么都没执行）——逐笔 pytest
+    从未运行却全绿（2026-12-10 max 评审 r3 席 B M-B1）。
+    """
     try:
-        run = subprocess.run([str(path), "-c", "import pytest"], capture_output=True, timeout=60)
+        run = subprocess.run([str(path), "-c", _PROBE], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         return False
-    return run.returncode == 0
+    return run.returncode == 0 and "PYTEST_OK" in run.stdout
 
 
 def resolve_pytest_python(explicit: str | None = None) -> tuple[str, str]:
     """返回 (pytest 解释器路径, 来源说明)。显式 --python > conda env 自动发现 > sys.executable。
 
-    自动发现只认「文件存在且 import pytest 通过」的候选；都不满足时回退调用方解释器
+    自动发现只认「文件存在、能执行 Python 且 import pytest 通过」的候选；都不满足时回退调用方解释器
     （CI 等没有本机 conda 的环境行为与旧版一致）。显式指定非法时抛 ValueError，由 main
-    转 ap.error。
+    转 ap.error。显式 --python 只校验这两点，不验版本与可选依赖面——给了缺依赖的解释器仍会
+    整批跳过，那一面由跳过数守卫兜底。
     """
     if explicit:
         p = Path(explicit).expanduser()
@@ -161,7 +171,10 @@ def check_commit(sha: str, repo: Path, tests: list[str], *, ruff: bool = False,
             return {"pytest": f"（指定测试在该提交尚不存在，跳过：{' '.join(tests)}）", "ruff": "—",
                     "skipped": 0, "ok": True}
         run = subprocess.run(pytest_cmd(python or sys.executable, existing), cwd=wt, **_TEXT_KWARGS)
-        summary = pytest_summary(run.stdout + "\n" + run.stderr)
+        # 摘要取 stdout 的最后一个非空行（pytest -q 的计数行在 stdout）。不能拿 stdout+stderr
+        # 拼接再取尾行：stderr 里摘要行之后只要多一行（warnings 汇总等），跳过数守卫就静默读 0
+        # （2026-12-10 max 评审 r3 席 B M-B3）。stdout 全空（收集阶段就崩）时才退回 stderr。
+        summary = pytest_summary(run.stdout if run.stdout.strip() else run.stderr)
         out = {"pytest": summary, "ruff": "—", "skipped": skipped_count(summary),
                "ok": run.returncode == 0}
         if ruff:

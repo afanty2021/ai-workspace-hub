@@ -8,10 +8,13 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.util
 import io
+import ipaddress
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +37,38 @@ class GuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ok, detail = SC.check_guard(sys.executable, Path(tmp))
         self.assertTrue(ok, detail)
+
+    def test_selftest_probes_stay_in_reserved_ranges(self) -> None:
+        """自检探针地址必须是不可路由的保留段（2026-12-10 协调者实案：跑「恒豁免」变异把护栏放倒后，
+        旧探针里的真实公网 IP 被真连）。护栏一失守自检就是外联源——guard_selftest.py 代码串里出现
+        保留段以外的 IP、HOST_* 不是 .invalid、或带生产域名，这发即红（docstring 里的事故叙述不计）。"""
+        tree = ast.parse((INFRA / "guard_selftest.py").read_text(encoding="utf-8"))
+        docstrings = {id(node.value) for node in ast.walk(tree)
+                      if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)}
+        strings = [node.value for node in ast.walk(tree)
+                   if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                   and id(node) not in docstrings]
+        reserved = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
+
+        def public_ips(text: str) -> list[str]:
+            found = []
+            for lit in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text):
+                ip = ipaddress.ip_address(lit)
+                if not (ip.is_loopback or ip.is_unspecified) and not any(ip in net for net in reserved):
+                    found.append(lit)
+            return found
+
+        hosts = {target.id: node.value.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                 for target in node.targets if isinstance(target, ast.Name) and target.id.startswith("HOST_")}
+        self.assertEqual(len(hosts), 3, hosts)  # 阳性对照=确有探针常量可查，防空集通过
+        for name, host in hosts.items():
+            self.assertTrue(host.endswith(".invalid"), (name, host))
+        self.assertEqual([(s, public_ips(s)) for s in strings if public_ips(s)], [])
+        self.assertEqual([s for s in strings if "eastmoney" in s or "feishu" in s], [])
+        # 判定逻辑自身的阳性对照：已知公网地址与生产域名确实会被抓
+        self.assertEqual(public_ips("8.8.8.8 223.5.5.5"), ["8.8.8.8", "223.5.5.5"])
+        self.assertEqual(public_ips("192.0.2.1 127.0.0.1 0.0.0.0"), [])
+        self.assertIn("eastmoney", "push2.eastmoney.com")
 
     def test_guard_missing_aborts_before_any_network_attempt(self) -> None:
         """不带护栏：guard_selftest 须直接 exit 2，不得出现任何拦截/泄漏尝试，也不得落日志。"""
@@ -69,11 +104,12 @@ class SandboxTests(unittest.TestCase):
 
 class GuardDisguiseTests(unittest.TestCase):
     def test_guard_blocks_hostname_prefix_disguise(self) -> None:
-        """I-6：127.evil.com 不得借 startswith('127.') 过闸（子进程实跑，主进程不受护栏影响）。"""
+        """I-6：127.evil.invalid（代表 127.evil.com 这类前缀伪装主机）不得借 startswith('127.') 过闸
+        （子进程实跑，主进程不受护栏影响）。探针用 RFC 2606 保留域名：护栏若失守也查不到真实主机。"""
         probe = (
             "import socket\n"
             "try:\n"
-            "    socket.getaddrinfo('127.evil.com', 443)\n"
+            "    socket.getaddrinfo('127.evil.invalid', 443)\n"
             "except OSError as exc:\n"
             "    print('DISGUISE_BLOCKED' if 'REVIEW_NONET' in str(exc) else 'WRONG_EXC')\n"
             "else:\n"

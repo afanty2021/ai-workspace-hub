@@ -197,7 +197,22 @@ class ScaleGuardTests(unittest.TestCase):
         self.assertIsNone(row["ma20_dev"])
         self.assertIsNone(row["ma60_dev"])
         self.assertEqual(row["spark"], [])
-        self.assertNotIn(SCALE_NOTE, row["source"])  # 接缝（1000 → 1010）不断裂，不留痕
+        # I-2（2026-12-10 max 评审 r3 席 A）：窗内断裂也要留痕——接缝（1000 → 1010）不断裂，
+        # 原实现只给接缝断裂留痕，这一形态在页面上只是「几列是空的」，分不清数据断裂还是历史不足
+        self.assertEqual(row["source"], f"fixture（{ehm.SERIES_BREAK_NOTE}）")
+
+    def test_break_note_distinguishes_seam_and_series_and_absent_when_clean(self) -> None:
+        clean = ehm.build_row(_quote("600000.SH"), [100.0 + index for index in range(70)], AS_OF)
+        self.assertEqual(clean["source"], "fixture")                       # 无断裂：不留痕
+        short = ehm.build_row(_quote("600000.SH"), [100.0] * 3, AS_OF)
+        self.assertIsNone(short["chg_3M"])
+        self.assertEqual(short["source"], "fixture")                       # 历史不足置空 ≠ 断裂，不留痕
+        seam = ehm.build_row(_quote("600000.SH", price=6.72), [0.682] * 70, AS_OF)
+        self.assertEqual(seam["source"], f"fixture（{ehm.SCALE_NOTE}）")        # 接缝断裂用接缝的留痕
+        both = ehm.build_row(_quote("600000.SH", price=6.72), [0.682] * 65 + [68.2] * 5, AS_OF)
+        self.assertEqual(both["source"], f"fixture（{ehm.SCALE_NOTE}）")        # 窗内与接缝都断：接缝优先
+        no_source = ehm.build_row(_quote("600000.SH", source=None, price=1010.0), [100.0] * 65 + [1000.0] * 5, AS_OF)
+        self.assertEqual(no_source["source"], f"未知来源（{ehm.SERIES_BREAK_NOTE}）")
 
     def test_threshold_is_two_and_a_half_with_margin_over_limit_up(self) -> None:
         # 恰 2.5 判断裂；20% 涨跌停量级（1.25）不误伤
@@ -205,6 +220,9 @@ class ScaleGuardTests(unittest.TestCase):
         self.assertEqual(ehm.build_row(_quote("600000.SH", price=100.0), [80.0] * 70, AS_OF)["chg_5D"], 25.0)
         self.assertLess(1.25 * 1.25, ehm.SCALE_MISMATCH_RATIO)  # 阈值对合法波动留足余量
         self.assertLess(ehm.SCALE_MISMATCH_RATIO, 10 / 1.25)    # 且低于 ×10 坑叠涨跌后的下界
+        # I-2：不复权序列在除权日的相邻比远超涨跌停——池内实测最大合法相邻比 1.5797
+        # （688256.SH 2026-05-07 1868.0 → 05-08 1182.53）。阈值须高于它，否则除权日被当断裂误伤
+        self.assertLess(1868.0 / 1182.53, ehm.SCALE_MISMATCH_RATIO)
 
 
 class SeriesRoutingTests(unittest.TestCase):
@@ -320,8 +338,22 @@ class SnapshotProjectionTests(unittest.TestCase):
         for quotes in ([], [_quote("600000.SH", price=None)]):
             data = ehm.build_market_data(_wrapper(quotes), self.root, exported_at="2025-07-01T00:00:00+08:00")
             self.assertIs(data["source_ok"], False)
-            self.assertEqual(data["generated_at"], "2025-07-01T00:00:00+08:00")
+            # 没有可用行情日：标签退到快照抓取时刻（数据自己的时间），不是导出时刻
+            self.assertEqual(data["generated_at"], "2025-07-01T10:00:00+00:00")
             self.assertEqual(data["benchmarks"], {})
+
+    def test_generated_at_falls_back_to_fetch_time_then_export_time(self) -> None:
+        # M-1（2026-12-10 max 评审 r3 席 A）：as_of 全缺时原实现直接写导出时刻——今天重新导出
+        # 一份旧快照，页面顶部就标成今天。顺序=最大 as_of > 快照 fetched_at > 导出时刻。
+        undated = _quote("600000.SH", tradeDate="not-a-date")
+        data = ehm.build_market_data(_wrapper([undated]), self.root, exported_at="2026-07-20T09:00:00+08:00")
+        self.assertIsNone(data["rows"][0]["as_of"])
+        self.assertEqual(data["rows"][0]["price"], 200.0)                 # 价格仍有效
+        self.assertEqual(data["generated_at"], "2025-07-01T10:00:00+00:00")
+        bare = {"payload": {"quotes": [undated]}}                        # 连 fetched_at 都没有
+        data = ehm.build_market_data(bare, self.root, exported_at="2026-07-20T09:00:00+08:00")
+        self.assertIsNone(data["fetched_at"])
+        self.assertEqual(data["generated_at"], "2026-07-20T09:00:00+08:00")   # reader 要非空才显示
 
     def test_raw_fetch_output_and_wrapper_both_accepted(self) -> None:
         quotes = [_quote("600000.SH")]
@@ -423,7 +455,7 @@ class ExportCliTests(unittest.TestCase):
         self.assertFalse((self.root / "output").exists())
         self.assertIn("没有日快照", stderr.getvalue())
 
-    def test_export_honors_snapshot_and_output_overrides_and_legacy_reports_dir(self) -> None:
+    def test_export_honors_snapshot_and_output_overrides_and_fixed_path_in_legacy_workspace(self) -> None:
         self._snapshot("2026-01-02", "600000.SH")
         self._snapshot("2026-01-05", "600001.SH")
         with contextlib.redirect_stderr(io.StringIO()):
@@ -433,10 +465,17 @@ class ExportCliTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             ehm.export_hub_market(self.root, output=custom)
         self.assertTrue(custom.is_file())
+        # I-1（2026-12-10 max 评审 r3 席 A）：旧工作区（有 daily-watchlist-reports/）的日报落在旧目录，
+        # 但 hub-ui reader 硬编码只读 output/daily-watch/market-data.json——看板快照的落点不跟旧目录走，
+        # 否则写成功而页面永远读不到、无告警。旧目录不被写入。
         (self.root / "daily-watchlist-reports").mkdir()
-        with contextlib.redirect_stderr(io.StringIO()):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
             legacy = ehm.export_hub_market(self.root)
-        self.assertEqual(legacy, self.root / "daily-watchlist-reports/market-data.json")
+        self.assertEqual(legacy, self.root / "output/daily-watch/market-data.json")
+        self.assertTrue(legacy.is_file())
+        self.assertEqual(list((self.root / "daily-watchlist-reports").iterdir()), [])
+        self.assertIn("看板行情快照固定写 output/daily-watch/market-data.json", stderr.getvalue())
 
     def test_bad_snapshot_file_raises_instead_of_writing_garbage(self) -> None:
         self.daily.mkdir(parents=True)
@@ -444,6 +483,19 @@ class ExportCliTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ehm.export_hub_market(self.root)
         self.assertFalse((self.root / "output/daily-watch/market-data.json").exists())
+
+    def test_cli_bad_snapshot_exits_one_with_readable_error(self) -> None:
+        # M-3：坏快照此前 CLI 直接甩 ValueError traceback。一行可读错误 + exit 1；文件不落、无 traceback
+        self.daily.mkdir(parents=True)
+        for content in ("{torn", "[1, 2]"):
+            (self.daily / "2026-01-02.json").write_text(content, encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ehm.main(["--workspace-root", str(self.root)]), 1)
+                self.assertEqual(ehm.main(["--workspace-root", str(self.root), "--stdout"]), 1)
+            self.assertIn("看板行情导出失败", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+        self.assertFalse((self.root / "output").exists())
 
     def test_cli_stdout_prints_json_without_writing(self) -> None:
         self._snapshot("2026-01-02", "600000.SH")

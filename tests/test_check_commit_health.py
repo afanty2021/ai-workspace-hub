@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -334,3 +336,112 @@ def test_mixed_range_red_precedence_over_suspicious_skips(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert "红 1 笔：bbb0002" in out and "⚠跳47" in out
     assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~2", "--allow-skips"]) == 1
+
+
+# —— 2026-12-10 max 评审 r3（席 B）：解释器转发链 / 报告头 / 候选顺序 / 解释器真实性 / 摘要来源 ——
+
+def _real_repo_with_green_commit(tmp_path: Path) -> tuple[Path, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (repo / "test_ok.py").write_text("def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+    git("add", "test_ok.py")
+    git("commit", "-q", "-m", "feat: green")
+    return repo, cch._git(repo, "rev-parse", "--short", "HEAD")
+
+
+def test_main_forwards_resolved_interpreter_and_prints_it_in_header(tmp_path, monkeypatch, capsys):
+    # I4：解释器转发链此前零锁——删掉 main 里 check_commit(..., python=pytest_python) 后，
+    # 逐笔 pytest 静默落回调用方解释器，而报告头仍宣称解析结果。锁两头：每笔实际收到的
+    # 解释器 == 解析结果（桩记录）；报告头如实打出解析结果与来源。
+    _make_default_test_files(tmp_path)
+    resolved = "/x/envs/Quant-3.11/bin/python"
+    monkeypatch.setattr(cch, "resolve_pytest_python", lambda explicit=None: (resolved, "自动发现（测试桩）"))
+    monkeypatch.setattr(cch, "list_commits",
+                        lambda repo, base, head: [("aaa0001", "feat: a"), ("bbb0002", "fix: b")])
+    monkeypatch.setattr(cch, "_git", lambda repo, *a: str(tmp_path))
+    seen: list = []
+
+    def fake_check(sha, repo, tests, ruff=False, python=None):
+        seen.append(python)
+        return {"pytest": "8 passed in 0.05s", "ruff": "—", "ok": True}
+
+    monkeypatch.setattr(cch, "check_commit", fake_check)
+    assert cch.main(["--repo", str(tmp_path), "--base", "HEAD~2", "--ruff"]) == 0
+    assert seen == [resolved, resolved]
+    assert f"pytest 解释器：{resolved}（自动发现（测试桩））" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("sh") is None, reason="需要 posix shell 包装脚本")
+def test_check_commit_runs_pytest_with_the_forwarded_interpreter(tmp_path):
+    # I4 真链路：check_commit 落到 pytest_cmd 的第 0 个元素就是传入的解释器（桩测不出的那一跳）。
+    # 传入一个会留痕的包装脚本，pytest 真跑且痕迹文件必须出现。
+    repo, sha = _real_repo_with_green_commit(tmp_path)
+    marker = tmp_path / "wrapper-used"
+    wrapper = tmp_path / "fake-conda-python"
+    wrapper.write_text(f"#!/bin/sh\ntouch '{marker}'\nexec '{sys.executable}' \"$@\"\n", encoding="utf-8")
+    wrapper.chmod(0o755)
+    res = cch.check_commit(sha, repo, ["test_ok.py"], python=str(wrapper))
+    assert res["ok"] is True and "1 passed" in res["pytest"]
+    assert marker.exists()
+
+
+def test_python_has_pytest_rejects_programs_that_only_exit_zero():
+    # M-B1：校验只看返回码时 `/usr/bin/true` 也算合格解释器（对任何参数 exit 0、什么都没执行），
+    # 逐笔 pytest 从未运行却全绿 exit 0。须认 stdout 标记。
+    true_bin = shutil.which("true")
+    if not true_bin:
+        pytest.skip("本机没有 true")
+    assert cch._python_has_pytest(Path(true_bin)) is False
+    assert cch._python_has_pytest(Path(sys.executable)) is True
+
+
+def test_check_commit_reads_summary_and_skip_count_from_stdout(tmp_path, monkeypatch):
+    # M-B3：摘要若取 stdout+stderr 拼接后的尾行，stderr 在摘要行后多一行（warnings 汇总等）
+    # 就会把跳过数读成 0、守卫静默失效。计数行在 stdout，摘要只认 stdout。
+    repo, sha = _real_repo_with_green_commit(tmp_path)
+    real_run = subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and "pytest" in cmd[:3]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="1600 passed, 47 skipped, 1 warning in 71.06s\n",
+                stderr="warnings summary:\n  test_x.py:12 UserWarning: y\n")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(cch.subprocess, "run", fake_run)
+    res = cch.check_commit(sha, repo, ["test_ok.py"])
+    assert res["ok"] is True
+    assert res["pytest"] == "1600 passed, 47 skipped, 1 warning in 71.06s"
+    assert res["skipped"] == 47
+
+    # stdout 全空（收集阶段就崩）才退回 stderr，摘要不至于变成「(无输出)」
+    def crash_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and "pytest" in cmd[:3]:
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="ImportError while loading conftest\n")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(cch.subprocess, "run", crash_run)
+    res = cch.check_commit(sha, repo, ["test_ok.py"])
+    assert res["ok"] is False and res["pytest"] == "ImportError while loading conftest"
+
+
+def test_conda_env_candidates_order_conda_exe_first(tmp_path, monkeypatch):
+    # M-B7：候选顺序与「CONDA_EXE 推导优先」语义此前无锁。顺序=CONDA_EXE 推导位 → 常见安装位
+    # （posix 布局 bin/python 在前、Windows 布局 python.exe 在后）。
+    base = tmp_path / "conda-base"
+    monkeypatch.setenv("CONDA_EXE", str(base / "bin" / "conda"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    cands = cch._conda_env_candidates()
+    resolved_base = (base / "bin" / "conda").resolve().parents[1]
+    assert cands[0] == resolved_base / "envs" / "Quant-3.11" / "bin" / "python"
+    assert cands[1] == resolved_base / "envs" / "Quant-3.11" / "python.exe"
+    assert cands[2] == tmp_path / "home" / "miniconda3" / "envs" / "Quant-3.11" / "bin" / "python"
+    assert cands[-1] == Path("/usr/local/Caskroom/miniconda/base") / "envs" / "Quant-3.11" / "python.exe"
+    assert len(cands) == 12 and len(set(cands)) == 12
