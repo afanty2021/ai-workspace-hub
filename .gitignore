@@ -12,7 +12,7 @@ config/*.md
 !config/.gitkeep
 !config/README.md
 
-# 可选的价值回归项目（独立 git 仓库，INSTALL-FOR-AI.md Step 6.5 装在这里）
+# 可选的价值回归项目（独立 git 仓库，INSTALL-FOR-AI.md Step 6.5 装在这里；本工作区检出的是 fork 的 hub 分支）
 /tools/value-reversion/
 # AI Signal（独立 git 仓库，一键安装时放在这里）
 /tools/ai-signal/

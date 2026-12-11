@@ -333,6 +333,8 @@ bash install.sh --no-serve          # Windows：set AVR_NO_SERVE=1 后运行 ins
 
 已经单独装过价值回归的用户，不用再装一份：启动看板时设环境变量 `HUB_AVR_DIR` 指向已有的安装目录。
 
+**本工作区的装法（维护者自己用）：fork 的 `hub` 分支**。上游还没合入的本地修补不散改工作树，走 fork 管理：`tools/value-reversion/` 里有两个远程——`upstream` 指向原作者仓库（只读，推送地址置 `DISABLED`）、`origin` 指向维护者的 fork（`afanty2021/visual-stock`）；`main` 保持等于上游，日常检出的是 `hub`，上面是几笔本地修补（akshare 新版把日线接口与港股年报接口改名、换参数名，工具原样调用会整层取不到数据；akshare 钉 `==1.20.76`）。升级 = 在 `hub` 上 `git fetch upstream && git merge upstream/main`，跑一遍它自带的 `tests/` 和 `./avr.sh check`——**只在用户点名时做**（18:10 档硬边界「不 git pull、不升级它的代码」不变）。其他用户照上面的命令装上游即可，不需要 fork。
+
 **2. 网页看板（需要 Node.js 22.18+）**
 
 ```bash
@@ -354,7 +356,7 @@ HUB_WORKSPACE_ROOT="{用户工作区}" npm start      # Windows PowerShell：$en
 2. `tools/podcast/` 和 `tools/daily-watch/` 已就位。
 3. `check_workspace.py` 已显示 Core Mode 是否可用；如果用户还没填 API key，说明 Enhanced Mode 可之后再开。
 4. `DATA-SOURCES.md` 已就位；说明零 Key、免费档和付费档的区别，并给出用户所选市场的下一步。
-5. 如果装了网页看板：地址 http://127.0.0.1:3000/ ，「信号」页显示价值回归结果；价值回归的数据快照日期写在信号页顶部，需要用户自己运行 `./avr.sh run` 或设定时更新。
+5. 如果装了网页看板：地址 http://127.0.0.1:3000/ ，「信号」页显示价值回归结果；价值回归的数据快照日期写在信号页顶部，数据更新方式见 Step 6.5（工作区配了收盘档的已挂在其链尾，否则需要用户自己运行 `./avr.sh run` 或设定时更新）。
 6. 如果用户用 Obsidian：`reading-hub.md` 已安装为阅读首页（需要 Obsidian 1.9+ 的 Bases 功能），每天从它开始扫新内容。
 
 先用一份材料确认系统能工作：

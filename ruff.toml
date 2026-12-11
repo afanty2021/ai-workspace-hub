@@ -1,0 +1,10 @@
+# 根级 ruff 配置只做一件事：把外部工具目录显式排除，其余沿用 ruff 默认值。
+# tools/value-reversion 是 gitignored 的独立 git 仓（47 个 python 文件，自带 lint 债）。ruff 的 gitignore 判定
+# 在嵌套 git 仓上靠不住：主检出里跑 `ruff check system tools tests` 会被算进来报它自己的错
+# （2026-12-10 实测 48 次里 31 次红；2026-12-11 ruff 0.15.11 实测 20 次里 15 次红，`--no-cache -n 1` 才稳定）。
+# CI 是干净检出、逐提交健康检查跑在独立工作树里，都看不到这个目录——只有主检出直接跑才踩。
+# 显式排除后不再依赖 gitignore 判定。
+#
+# 分层配置不受影响：tools/daily-watch、tools/podcast 各有自己的 pyproject.toml [tool.ruff]，ruff 对每个文件
+# 只认离它最近的那一份配置，根级这份管不到它们。
+extend-exclude = ["tools/value-reversion"]

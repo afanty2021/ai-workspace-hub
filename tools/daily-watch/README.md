@@ -380,7 +380,7 @@ DISABLE_MOOTDX=
 | `trade_stats.py` | 读取 portfolio/trades.csv 计算交易统计 | 终端输出 |
 | `price_windows.py <ticker>` | 区间涨跌（5D/20D/60D/120D/250D/YTD）与年内峰谷、最近几根 bar 的回源读数，带基准日（本地 series，零网络） | 终端输出（Markdown；`--json` 原始读数） |
 | `export_hub_market.py` | 看板「市场」页行情快照：最新日快照 + 本地序列库 → `output/daily-watch/market-data.json`（日报生成后自动跑；`--stdout` 只看不写、`--snapshot` 指定快照；见下「看板行情快照」） | JSON（路径/行数/行情日）到 stdout |
-| `check_value_reversion_run.py` | 价值回归（visual-stock）运行结果核验：只读其 `data/out/run.json`，判「退出码 0 但结果未刷新 / 行情·回放层全空」（2026-12-10 评审 C1 对策面；18:10 档第 7 条已接线，同晚用户放行） | JSON 一行到 stdout（exit 0 无告警 / 1 有告警 / 2 核验不了） |
+| `check_value_reversion_run.py` | 价值回归（visual-stock）运行结果核验：只读其 `data/out/run.json`，判「退出码 0 但结果未刷新 / 行情·回放层全空 / 某个市场整层没数据」（2026-12-10 评审 C1 对策面；18:10 档第 7 条已接线，同晚用户放行；`market_data_missing` 2026-12-11 补：被某一步成片挡下 / 单市场入围股回放全空 / 在股票池里整层缺席，明细在输出的 `market_missing`） | JSON 一行到 stdout（exit 0 无告警 / 1 有告警 / 2 核验不了） |
 | `feishu_notify.py --check` | 飞书推送配置只读诊断（不发送） | 终端输出 |
 | `feishu_notify.py --file <报告.md>` | 把日报 Markdown 推到飞书（卡片优先、超长分片、账本去重） | JSON 到 stdout |
 
