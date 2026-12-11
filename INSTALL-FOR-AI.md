@@ -324,7 +324,12 @@ cd "{用户工作区}/tools/value-reversion"
 bash install.sh --no-serve          # Windows：set AVR_NO_SERVE=1 后运行 install.bat
 ```
 
-装好自带一份 350 只股票的真实数据快照（不是实时数据），不用等下载。之后告诉用户：在 `tools/value-reversion/` 里运行 `./avr.sh run` 更新到最新数据（约 5 分钟），或 `./avr.sh daily --schedule` 设成每个工作日 18:30 自动更新。它自己的看板是 `./avr.sh`（http://127.0.0.1:8765），「信号」页每行的「看详情」会跳到那里。
+装好自带一份 350 只股票的真实数据快照（不是实时数据），不用等下载。之后告诉用户数据怎么更新——**先看工作区属于哪种，不要默认替用户设 `--schedule`**：
+
+- 工作区按 daily-watch skill 配了 ZCode 18:10 收盘档的：价值回归更新已经挂在那一档的链尾（第 7 环节，2026-12-10 起，`system/skills/daily-watch.md`），**不要再设 `./avr.sh daily --schedule`**——它会装上工具自带的固定 18:30 launchd，与收盘档双跑，而且 launchd 那条失败没有告警面。需要手动补一次时在 `tools/value-reversion/` 里运行 `./avr.sh daily`（或 `./avr.sh run`，约 5 分钟）。
+- 没配收盘档的：在 `tools/value-reversion/` 里运行 `./avr.sh daily --schedule` 设成每个工作日 18:30 自动更新，或每次手动 `./avr.sh run`。
+
+它自己的看板是 `./avr.sh`（http://127.0.0.1:8765），「信号」页每行的「看详情」会跳到那里。
 
 已经单独装过价值回归的用户，不用再装一份：启动看板时设环境变量 `HUB_AVR_DIR` 指向已有的安装目录。
 

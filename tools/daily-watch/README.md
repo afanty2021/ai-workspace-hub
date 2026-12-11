@@ -380,6 +380,7 @@ DISABLE_MOOTDX=
 | `trade_stats.py` | 读取 portfolio/trades.csv 计算交易统计 | 终端输出 |
 | `price_windows.py <ticker>` | 区间涨跌（5D/20D/60D/120D/250D/YTD）与年内峰谷、最近几根 bar 的回源读数，带基准日（本地 series，零网络） | 终端输出（Markdown；`--json` 原始读数） |
 | `export_hub_market.py` | 看板「市场」页行情快照：最新日快照 + 本地序列库 → `output/daily-watch/market-data.json`（日报生成后自动跑；`--stdout` 只看不写、`--snapshot` 指定快照；见下「看板行情快照」） | JSON（路径/行数/行情日）到 stdout |
+| `check_value_reversion_run.py` | 价值回归（visual-stock）运行结果核验：只读其 `data/out/run.json`，判「退出码 0 但结果未刷新 / 行情·回放层全空」（2026-12-10 评审 C1 对策面；18:10 档第 7 条已接线，同晚用户放行） | JSON 一行到 stdout（exit 0 无告警 / 1 有告警 / 2 核验不了） |
 | `feishu_notify.py --check` | 飞书推送配置只读诊断（不发送） | 终端输出 |
 | `feishu_notify.py --file <报告.md>` | 把日报 Markdown 推到飞书（卡片优先、超长分片、账本去重） | JSON 到 stdout |
 
@@ -478,7 +479,9 @@ python3 tools/daily-watch/scripts/check_setup.py
 
 ### CLI 示例
 
-    # 盘后批量（定时任务每日 18:10 自动跑四条，2026-11-16 由 16:30 改；2026-11-09 起两条新命令已并入 cron prompt）
+    # 盘后批量（定时任务每日 18:10 自动跑，2026-11-16 由 16:30 改）。下面四条 update 命令只是批量的一部分：
+    # 批量现为七环节严格串行——四条 update + weak_scan + 当日日报 + 价值回归更新（第 7 环节），
+    # 环节清单以 system/skills/daily-watch.md 的 18:10 档段为准，别把「四条」读成整个批量。
     python tools/daily-watch/scripts/update_market_series.py --scope all
     python tools/daily-watch/scripts/update_finance_snapshots.py
     # 跨资产历史回补（^SOX 走 Nasdaq 官方 historical、XAUUSD=X 走新浪全球日线，其余东财 push2his，节流内置；

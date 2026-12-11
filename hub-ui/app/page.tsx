@@ -536,7 +536,7 @@ export default function HomePage() {
           <div className="card">
             <div className="card-head"><h2 className="card-title">价值回归</h2><span className={`pill ${hasSignals ? 'pill-ok' : signals?.installed ? 'pill-warn' : 'pill-off'}`}>{hasSignals ? '已连接' : signals?.installed ? '没有结果' : '未安装'}</span></div>
             <div className="kv-row"><div><div className="kv-label">项目位置</div><div className="kv-desc">打包版装在工作区的 tools/value-reversion/；装在别处的，启动时设环境变量 HUB_AVR_DIR</div></div><code className="path-code">{signals?.dir || '—'}</code></div>
-            <div className="kv-row"><div><div className="kv-label">结果</div><div className="kv-desc">{hasSignals ? '在价值回归文件夹运行 ./avr.sh run 更新，或 ./avr.sh daily --schedule 每个工作日自动更新' : !signals?.installed ? '「信号」页有安装说明' : signals?.error}</div></div><span className="num">{hasSignals ? `${signals?.asOf} · ${signals?.universeSize} 只 → ${finalists.length} 只` : '—'}</span></div>
+            <div className="kv-row"><div><div className="kv-label">结果</div><div className="kv-desc">{hasSignals ? '在价值回归文件夹运行 ./avr.sh run 更新；要自动更新先看安装文档 Step 6.5——工作区已挂收盘档链尾的不要再设 daily --schedule（会双跑）' : !signals?.installed ? '「信号」页有安装说明' : signals?.error}</div></div><span className="num">{hasSignals ? `${signals?.asOf} · ${signals?.universeSize} 只 → ${finalists.length} 只` : '—'}</span></div>
           </div>
           <div className="card">
             <div className="card-head"><h2 className="card-title">数据源</h2><span className="card-sub">配了才用，没配不报错</span></div>
