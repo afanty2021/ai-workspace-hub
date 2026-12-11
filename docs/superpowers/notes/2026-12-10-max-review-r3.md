@@ -302,6 +302,6 @@
 | 文档与登记 | `INSTALL-FOR-AI.md` Step 6.5（本工作区 = fork 的 `hub` 分支、升级 = fetch upstream + merge、点名才做）、`.gitignore` 注释、`tools/daily-watch/README.md` 脚本行、CHANGELOG 三条 + 一条勘注、queue、friction-log（三条）、active-context、记忆 |
 | 量具小坑（一次性） | D6 验证子目录行为时，护栏带的 `--cwd 仓根` 把子目录里的 `cd` 覆盖回了仓根，三个子目录都打印出仓根的测试名——量具问题不是配置问题，改成按子目录传 `--cwd` 后重测。另：启动器路径手滑少写 `lib/python3.11/`、几处断言手误，均落笔后回读 / 首跑即抓出 |
 
-**未验证**：①两处修复的真实取数（禁网）——以 12-11 18:10 首跑为准：核验脚本应 `replay_empty: 0`、无 `market_data_missing`（18:10 档已触发派发，复核哨兵在跑）。②港股年报走的是新版东财接口，科目名与金额单位是否与旧接口一致，离线无法确认——需要联网探测一只（等点名）。③~~`market_data_missing` 在 18:10 简报里的转引~~——**已解除（12-11 18:17 用户点名 CronUpdate）**：prompt 判定段插「含 market_data_missing → 写『某市场数据整层缺失』」（6414→6473 字符 verify 过），skill 行同波同步；下一交易日 18:10 起生效（当日档跑的是触发时旧 prompt）。
+**未验证**：①~~两处修复的真实取数~~——**已解除（12-11 18:47 手动补跑验证）**：`replay_empty: 0`、核验 `ok=true` 无告警、26 只入围全带回放、港股恢复入围。过程有插曲：18:10 档第 7 环节与两次手动补跑均崩死于 mini_racer（akshare 新浪接口每次新建 V8 实例、高内存水位下 macOS 地址池预留失败，详见 friction-log 同日条），修=`606ef38`（fork hub 第 4 笔：MiniRacer 惰性单例）后全流程通过。②港股年报走的是新版东财接口，科目名与金额单位是否与旧接口一致，离线无法确认——需要联网探测一只（等点名；今年缓存未过期，明年 4 月年报季前做）。③~~`market_data_missing` 在 18:10 简报里的转引~~——**已解除（12-11 18:17 用户点名 CronUpdate）**：prompt 判定段插「含 market_data_missing → 写『某市场数据整层缺失』」（6414→6473 字符 verify 过），skill 行同波同步；下一交易日 18:10 起生效（当日档跑的是触发时旧 prompt）。
 
 **仍待点名**：~~CronUpdate~~（已执行 18:17）/ ~~`gh repo fork` + `git push -u origin main hub`~~（已执行 18:2x：afanty2021/visual-stock 建成、main+hub 已推、ls-remote 对拍一致）/ 两处修复是否提 PR 给上游 / 本仓提交与推送（D5）。
