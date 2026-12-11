@@ -6,13 +6,15 @@ on:
     paths: ['hub-ui/**', '.github/workflows/ui.yml']
 permissions:
   contents: read
+# 同分支新推送取消仍在跑的旧一轮（12-09 评审 m-8 卫生项；npm cache 命中后单腿约 1-2 分钟）。
+# 必须挂 workflow 级：挂 job 级时 group 被 matrix 两腿共享，同一次 run 的第二条腿启动即被取消
+# （12-11 实证：ubuntu 绿、windows cancelled）。
+concurrency:
+  group: ui-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   ui:
     runs-on: ${{ matrix.os }}
-    # 同分支新推送取消仍在跑的旧一轮（12-09 评审 m-8 卫生项；npm cache 命中后单腿约 1-2 分钟）
-    concurrency:
-      group: ui-${{ github.ref }}
-      cancel-in-progress: true
     timeout-minutes: 15
     strategy:
       matrix:
