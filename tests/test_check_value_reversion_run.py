@@ -240,9 +240,10 @@ class MarketMissingTest(unittest.TestCase):
         self.assertIn("market_data_missing", result["warnings"])
         self.assertEqual(result["market_missing"][0]["entered"], 0)
 
-    def test_no_missing_rows_gives_empty_detail(self):
+    def test_no_blocked_rows_gives_empty_detail(self):
         run = _run(empty=0)
-        run["stocks"] = [s for s in run["stocks"] if s["status"] != "missing"]
+        # missing 与 error（r4 B-M5① 起同属被挡下计数面）都清掉才算「没有被挡下的行」
+        run["stocks"] = [s for s in run["stocks"] if s["status"] not in ("missing", "error")]
         self.assertEqual(cvr.check(run, TODAY)["market_missing"], [])
 
     def test_baseline_run_stays_silent(self):
@@ -317,6 +318,49 @@ class MarketMissingTest(unittest.TestCase):
         self.assertEqual([(c["market"], c["step"]) for c in result["market_missing"]],
                          [("A", "replay"), ("HK", "cashflow")])
 
+    # —— r4 A-M9：EXPECTED_MARKETS 与三处类型容错的锁（CV-18/31/32/33 变异面）——
+
+    def test_expected_markets_covers_both_a_and_hk(self):
+        # EXPECTED_MARKETS 若把 A 股去掉，A 股整层缺席将静默——行为锁：纯 HK 股票池必须报 A/universe 缺席
+        run = _run(empty=0)
+        run["stocks"] = [s for s in run["stocks"] if s["market"] != "A"]
+        run["funnel"] = []
+        result = cvr.check(run, TODAY)
+        self.assertIn("market_data_missing", result["warnings"])
+        self.assertIn({"market": "A", "step": "universe", "fetch": 0, "missing": 0, "entered": 0},
+                      result["market_missing"])
+
+    def test_funnel_non_dict_elements_are_skipped(self):
+        run = _mk(entered=14, missing=14, summary=FETCH)
+        run["funnel"] = [5, "x", run["funnel"][0]]
+        result = cvr.check(run, TODAY)
+        self.assertEqual(result["warnings"], ["market_data_missing"])
+        self.assertEqual(result["market_missing"][0]["entered"], 14)
+
+    def test_by_market_cell_shape_drift_counts_as_zero(self):
+        for cell in ("x", {"entered": "14"}, 5):
+            run = _mk(entered=14, missing=14, summary=FETCH)
+            run["funnel"][0]["by_market"] = {"HK": cell, "A": {"entered": 1, "passed": 1}}
+            with self.subTest(cell=cell):
+                result = cvr.check(run, TODAY)
+                self.assertEqual(result["warnings"], ["market_data_missing"])   # 绝对门槛兜住
+                self.assertEqual(result["market_missing"][0]["entered"], 0)
+
+    # —— r4 B-M5①：整市场成片 status=error 不再静默 ——
+
+    def test_whole_market_error_rows_warn(self):
+        # 规则本身崩溃（status=error）成片=结构性失败：与 missing 同门槛，并入 wiped-out 判数
+        run = _mk(entered=10, missing=10, summary="KeyError: 'REPORT_DATE'", status="error")
+        result = cvr.check(run, TODAY)
+        self.assertIn("market_data_missing", result["warnings"])
+        self.assertEqual(result["market_missing"][0]["missing"], 10)
+
+    def test_scattered_error_rows_stay_silent(self):
+        # 零星 error（个别股票规则崩）不告警——与 missing 同阈值语义
+        run = _mk(entered=14, missing=2, summary="KeyError: 'x'", status="error")
+        result = cvr.check(run, TODAY)
+        self.assertEqual((result["warnings"], result["notes"]), ([], []))
+
 
 class LoadAndCliTest(unittest.TestCase):
     def _write(self, tmp: str, text: str) -> Path:
@@ -376,6 +420,31 @@ class LoadAndCliTest(unittest.TestCase):
             rc, out, _ = self._main("--run-json", str(Path(tmp) / "absent.json"), "--today", TODAY)
             self.assertEqual(rc, 2)
             self.assertIn("FileNotFoundError", json.loads(out)["error"])
+
+    def test_cli_substructure_drift_is_exit2_with_json_not_traceback(self):
+        # r4 A-M3：可读但嵌套结构异常（funnel 非 list / by_market 形态漂移 / steps 值非结构）同走 exit 2 一行 JSON
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = []
+            run = _run(empty=0)
+            run["funnel"] = 5
+            cases.append(("funnel=int", run))
+            for bad in (["HK"], "HK", 5):
+                run = _mk(entered=14, missing=14, summary=FETCH)
+                run["funnel"][0]["by_market"] = bad
+                cases.append((f"by_market={type(bad).__name__}", run))
+            run = _mk(entered=6, missing=6, summary=FETCH)
+            run["stocks"][0]["steps"] = {"cashflow": "x"}
+            cases.append(("steps-value=str", run))
+            for name, payload in cases:
+                with self.subTest(case=name):
+                    rc, out, err = self._main("--run-json", str(self._write(tmp, json.dumps(payload))), "--today", TODAY)
+                    self.assertEqual((rc, err), (2, ""))
+                    self.assertIn("error", json.loads(out))
+
+    def test_load_run_rejects_non_list_funnel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                cvr.load_run(self._write(tmp, '{"stocks": [], "funnel": 5}'))
 
     def test_today_defaults_to_wall_clock(self):
         # 不传 --today 时按当天判「今天」：generated_at 取 date.today() 不得判未刷新

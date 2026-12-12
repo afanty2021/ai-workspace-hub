@@ -22,6 +22,9 @@ market_data_missing 怎么判——三处各判各的，明细都在 market_miss
      · 不带标记但该市场在这一步的进入数全部 missing 且 ≥5 只 → 也告警（兜底：上游换了措辞时整层扫空仍判得出；
        不带标记的零星 / 成片缺失——新股、个别字段缺——不告警）。
      标记是按工具现行措辞认的：上游改了措辞、又只是部分失败时，①会漏判，由简报里的漏斗行（缺 N）兜。
+     看不住的另两面（r4 B-M5②③ 注记，是边界不是缺陷）：上游配置把挡下行改为放行（on_missing 类开关漂移，
+     missing/error 行根本不出现）时，①②③三层检测面同时失明，只能靠漏斗行（缺 N）与 no_finalists 间接兜；
+     成片无标记 missing 由 ① 的兜底腿按设计告警，零星无标记缺失（新股、个别字段缺）不告警。
   ② 回放层（步 = replay）：某个市场的入围股（≥2 只）回放全为 null（C1 的单市场形态：比如只有港股日线接口坏了）。
      run.json 不记回放为什么空，所以这格的 fetch 记 0、只看 missing 是否等于 entered。全部入围行都空的形态已由
      replay_all_empty 报，不重复；只有 1 只入围的市场分不出个股波动，只落 replay_part_empty。
@@ -70,6 +73,9 @@ def load_run(path: Path) -> dict:
     stocks = run.get("stocks")
     if not isinstance(stocks, list) or not all(isinstance(s, dict) for s in stocks):
         raise ValueError("run.json 的 stocks 不是行列表（上游输出结构变了？）")
+    funnel = run.get("funnel")
+    if funnel is not None and not isinstance(funnel, list):
+        raise ValueError("run.json 的 funnel 不是列表（上游输出结构变了？）")
     return run
 
 
@@ -106,12 +112,13 @@ def blocked_missing(run: dict) -> list[dict]:
     """按「市场 × 停在哪步」汇总 status=missing 的行（格子顺序不定，check() 合并后统一排序）。
 
     每格：fetch=被挡下那一步的摘要带取数失败标记的只数；missing=该格 missing 总数；entered=该市场在这一步的
-    进入数（取自漏斗 by_market，没有记 0）。只统计 missing 行——failed / error 行是规则判了「没过」或规则本身出错。
+    进入数（取自漏斗 by_market，没有记 0）。统计 missing 与 error 行——error=规则本身崩溃，整市场成片 error
+    原先不计数会静默漏报（r4 B-M5①：并入 wiped-out 判数）；failed 行是规则判了「没过」，不算。
     """
     entered = _entered_by_market(run)
     cells: dict[tuple[str, str], dict] = {}
     for s in run["stocks"]:
-        if s.get("status") != "missing" or not s.get("stopped_at"):
+        if s.get("status") not in ("missing", "error") or not s.get("stopped_at"):
             continue
         step = str(s["stopped_at"])
         key = (str(s.get("market") or "?"), step)
@@ -203,7 +210,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": False, "warnings": [], "notes": [], "error": f"{type(exc).__name__}: {exc}"},
                          ensure_ascii=False), flush=True)
         return 2
-    result = check(run, args.today)
+    try:
+        result = check(run, args.today)
+    except (TypeError, AttributeError, KeyError, IndexError) as exc:
+        # 嵌套结构类型异常（by_market/steps 形态漂移等，r4 A-M3）：与 load_run 同契约——一行 JSON + exit 2，不甩 traceback
+        print(json.dumps({"ok": False, "warnings": [], "notes": [],
+                          "error": f"structure: {type(exc).__name__}: {exc}"},
+                         ensure_ascii=False), flush=True)
+        return 2
     print(json.dumps(result, ensure_ascii=False), flush=True)
     return 0 if result["ok"] else 1
 
