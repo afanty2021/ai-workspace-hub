@@ -65,6 +65,29 @@ class GuardTests(unittest.TestCase):
             self.assertTrue(host.endswith(".invalid"), (name, host))
         self.assertEqual([(s, public_ips(s)) for s in strings if public_ips(s)], [])
         self.assertEqual([s for s in strings if "eastmoney" in s or "feishu" in s], [])
+        # r4 A-M5：逃逸形态补锁——真实域名放进非 HOST_ 前缀常量、IPv6 字面量，同样不得出现。
+        # 域名按 TLD 形态全串扫（.invalid 不在表里=探针常量不误伤）；IPv6 只认可解析且非保留/环回/链路本地/私有的
+        # 全球单播字面量（时间串「18:25:00」之类解析失败不误伤）。
+        domain_like = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.(?:com|cn|net|org|io|dev|co|me|sh|jp|hk)\b")
+        self.assertEqual([s for s in strings if domain_like.search(s)], [])
+        self.assertTrue(domain_like.search("push2.eastmoney.com"))       # 阳性对照：形态确实会中
+        self.assertFalse(domain_like.search("probe.guard.invalid"))      # .invalid 探针不误伤
+
+        def public_ips6(text: str) -> list[str]:
+            found = []
+            for lit in re.findall(r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}", text):
+                try:
+                    ip = ipaddress.ip_address(lit)
+                except ValueError:
+                    continue
+                if not (ip.is_loopback or ip.is_unspecified or ip.is_reserved or ip.is_link_local
+                        or ip.is_multicast or ip.is_private):
+                    found.append(lit)
+            return found
+
+        self.assertEqual([(s, public_ips6(s)) for s in strings if public_ips6(s)], [])
+        self.assertEqual(public_ips6("2606:4700:4700::1111"), ["2606:4700:4700::1111"])   # 阳性对照
+        self.assertEqual(public_ips6("::1 :: 2001:db8::1 fe80::1"), [])
         # 判定逻辑自身的阳性对照：已知公网地址与生产域名确实会被抓
         self.assertEqual(public_ips("8.8.8.8 223.5.5.5"), ["8.8.8.8", "223.5.5.5"])
         self.assertEqual(public_ips("192.0.2.1 127.0.0.1 0.0.0.0"), [])

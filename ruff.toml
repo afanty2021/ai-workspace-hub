@@ -3,8 +3,10 @@
 # 在嵌套 git 仓上靠不住：主检出里跑 `ruff check system tools tests` 会被算进来报它自己的错
 # （2026-12-10 实测 48 次里 31 次红；2026-12-11 ruff 0.15.11 实测 20 次里 15 次红，`--no-cache -n 1` 才稳定）。
 # CI 是干净检出、逐提交健康检查跑在独立工作树里，都看不到这个目录——只有主检出直接跑才踩。
-# 显式排除后不再依赖 gitignore 判定。
+# 显式排除后不再依赖 gitignore 判定。tools/ai-signal 同族补排（gitignored 本地仓，.gitignore 与
+# upgrade_workspace.py 排除清单均在列；r4 评审 A-M6，12-12）。
+# 使用边界（r4 A-M11）：ruff 对命令行显式给出的路径不套本排除，须 --force-exclude 才生效。
 #
 # 分层配置不受影响：tools/daily-watch、tools/podcast 各有自己的 pyproject.toml [tool.ruff]，ruff 对每个文件
 # 只认离它最近的那一份配置，根级这份管不到它们。
-extend-exclude = ["tools/value-reversion"]
+extend-exclude = ["tools/value-reversion", "tools/ai-signal"]
