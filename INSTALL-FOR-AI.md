@@ -326,7 +326,7 @@ bash install.sh --no-serve          # Windows：set AVR_NO_SERVE=1 后运行 ins
 
 装好自带一份 350 只股票的真实数据快照（不是实时数据），不用等下载。之后告诉用户数据怎么更新——**先看工作区属于哪种，不要默认替用户设 `--schedule`**：
 
-- 工作区按 daily-watch skill 配了 ZCode 18:10 收盘档的：价值回归更新已经挂在那一档的链尾（第 7 环节，2026-12-10 起，`system/skills/daily-watch.md`），**不要再设 `./avr.sh daily --schedule`**——它会装上工具自带的固定 18:30 launchd，与收盘档双跑，而且 launchd 那条失败没有告警面。需要手动补一次时在 `tools/value-reversion/` 里运行 `./avr.sh daily`（或 `./avr.sh run`，约 5 分钟）。
+- 工作区按 daily-watch skill 配了 ZCode 18:10 收盘档的：价值回归更新已经挂在那一档的链尾（第 7 环节，2026-12-10 起，`system/skills/daily-watch.md`），**不要再设 `./avr.sh daily --schedule`**——它会装上工具自带的固定 18:30 launchd，与收盘档双跑，而且 launchd 那条失败没有告警面。**之前单独用过价值回归、已经设过 `--schedule` 的：配置收盘档前先在 `tools/value-reversion/` 里运行 `./avr.sh daily --unschedule` 卸掉那条腿**（机器级 launchd/任务计划残留会每天 18:30 照跑，收盘档链和自检都看不见它，双跑无告警）。需要手动补一次时在 `tools/value-reversion/` 里运行 `./avr.sh daily`（或 `./avr.sh run`，约 5 分钟）。
 - 没配收盘档的：在 `tools/value-reversion/` 里运行 `./avr.sh daily --schedule` 设成每个工作日 18:30 自动更新，或每次手动 `./avr.sh run`。
 
 它自己的看板是 `./avr.sh`（http://127.0.0.1:8765），「信号」页每行的「看详情」会跳到那里。
