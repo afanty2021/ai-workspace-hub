@@ -338,8 +338,8 @@ class SnapshotProjectionTests(unittest.TestCase):
         for quotes in ([], [_quote("600000.SH", price=None)]):
             data = ehm.build_market_data(_wrapper(quotes), self.root, exported_at="2025-07-01T00:00:00+08:00")
             self.assertIs(data["source_ok"], False)
-            # 没有可用行情日：标签退到快照抓取时刻（数据自己的时间），不是导出时刻
-            self.assertEqual(data["generated_at"], "2025-07-01T10:00:00+00:00")
+            # 没有可用行情日：标签退到快照抓取时刻（数据自己的时间），不是导出时刻；r4 A-M10 起归一到北京日期
+            self.assertEqual(data["generated_at"], "2025-07-01")
             self.assertEqual(data["benchmarks"], {})
 
     def test_generated_at_falls_back_to_fetch_time_then_export_time(self) -> None:
@@ -349,11 +349,41 @@ class SnapshotProjectionTests(unittest.TestCase):
         data = ehm.build_market_data(_wrapper([undated]), self.root, exported_at="2026-07-20T09:00:00+08:00")
         self.assertIsNone(data["rows"][0]["as_of"])
         self.assertEqual(data["rows"][0]["price"], 200.0)                 # 价格仍有效
-        self.assertEqual(data["generated_at"], "2025-07-01T10:00:00+00:00")
+        self.assertEqual(data["generated_at"], "2025-07-01")   # r4 A-M10：UTC ISO 归一到北京日期
         bare = {"payload": {"quotes": [undated]}}                        # 连 fetched_at 都没有
         data = ehm.build_market_data(bare, self.root, exported_at="2026-07-20T09:00:00+08:00")
         self.assertIsNone(data["fetched_at"])
-        self.assertEqual(data["generated_at"], "2026-07-20T09:00:00+08:00")   # reader 要非空才显示
+        self.assertEqual(data["generated_at"], "2026-07-20")   # 导出时刻也归一；reader 要非空才显示
+
+    def test_generated_at_utc_fetch_time_converts_to_beijing_date(self) -> None:
+        # r4 A-M10：北京 0-8 点导出时 UTC 抓取时刻还在前一天傍晚——标签不得标成前一天
+        snap = {"schema_version": 1, "fetched_at": "2026-12-11T20:30:00+00:00",   # = 北京 12-12 04:30
+                "payload": {"quotes": [_quote("600000.SH", tradeDate="not-a-date")],
+                            "meta": {"quotes": {"state": "ok"}}}}
+        data = ehm.build_market_data(snap, self.root, exported_at="2026-12-12T04:35:00+08:00")
+        self.assertEqual(data["generated_at"], "2026-12-12")
+
+    def test_spark_broken_alone_leaves_series_break_trace(self) -> None:
+        # r4 A-M7：spark 独断断裂（断裂在 spark 窗内、各窗口切片之外）——spark 清空+序列断裂留痕，
+        # 未跨断裂的窗口照常出数
+        closes = [100.0, 100.0] + [1000.0] * 24           # 断裂在 p[1]→p[2]，5D/20D/MA20 切片都碰不到
+        _write_series(self.root / "market/series/600000.SH.jsonl", _bars(26, closes))
+        row = ehm.build_row(_quote("600000.SH", price=1000.0), ehm.prior_closes(self.root, "600000.SH", AS_OF), AS_OF)
+        self.assertEqual(row["spark"], [])
+        self.assertIn(ehm.SERIES_BREAK_NOTE, row["source"])
+        self.assertIsNotNone(row["chg_5D"])
+        self.assertIsNotNone(row["chg_1M"])
+
+    def test_seam_break_with_short_prior_leaves_scale_note(self) -> None:
+        # r4 A-M7：序列只有 1 根 + 快照价差一个量级——窗口全空，接缝留痕分支仍要出 SCALE_NOTE
+        _write_series(self.root / "market/series/600000.SH.jsonl", _bars(1))
+        row = ehm.build_row(_quote("600000.SH", price=1000.0), ehm.prior_closes(self.root, "600000.SH", AS_OF), AS_OF)
+        self.assertIn(ehm.SCALE_NOTE, row["source"])
+        self.assertEqual(row["spark"], [])
+
+    def test_scale_guard_covers_pool_wide_max_adjacent_ratio(self) -> None:
+        # r4 A-M4：全池复算最大合法相邻比 1.9895（512000.SH 除息步）——2.5 守卫必须盖过它（余量 1.26 倍）
+        self.assertGreater(ehm.SCALE_MISMATCH_RATIO, 1.9895)
 
     def test_raw_fetch_output_and_wrapper_both_accepted(self) -> None:
         quotes = [_quote("600000.SH")]
@@ -390,6 +420,13 @@ class HubReaderContractTests(unittest.TestCase):
                                        Path("/nonexistent"), exported_at="2025-07-01T00:00:00+08:00")
         produced = set(sample) | set(sample["rows"][0]) | set(sample["rows"][1])
         self.assertEqual(consumed - self.INTENTIONALLY_ABSENT - produced, set())
+
+    def test_ts_read_point_targets_the_exported_path(self) -> None:
+        # r4 A-M8：读取点路径此前零锁——I1 原故障=写落点≠读落点，Python 侧有锁、TS 侧没有；
+        # TS 读取点改路径时这发先红（与导出器缺省输出同名同位）
+        source = (REPO_ROOT / "hub-ui/lib/market-reader.ts").read_text(encoding="utf-8")
+        self.assertIn("'output/daily-watch/market-data.json'", source)
+        self.assertIn(ehm.OUTPUT_NAME, source)   # 阳性对照：导出器输出名就在 TS 源里
 
     def test_produced_types_match_what_reader_accepts(self) -> None:
         rows = [_quote("600000.SH"), _quote("NEW.SZ", price=None), _quote("018387.OF", price=1.2746)]

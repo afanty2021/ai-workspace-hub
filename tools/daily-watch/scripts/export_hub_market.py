@@ -42,7 +42,7 @@ import json
 import math
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -67,9 +67,10 @@ SPARK_POINTS = 30
 # 量级断裂判据：相邻价比 ≥2.5 或 ≤1/2.5。写入端单位守卫是 10×（market_data_io.UNIT_BREAK_RATIO），
 # 这里收紧——×10 口径坑叠上当日真实涨跌后比值落到 10 以内（562800：快照 6.72 vs 序列 0.682
 # = 9.85），10× 拦不住。2.5 不是从「20% 涨跌停 ≈ 1.25」推出来的：序列不复权，除权日的相邻比
-# 可以远超涨跌停——池内实测最大合法相邻比 1.58（688256.SH 2026-05-07 1868.0 → 05-08 1182.53），
-# 近 60 根窗内的合法最大约 1.20。2.5 取的是「高于近窗合法最大、低于 ×10 坑叠涨跌后的下界」
-# 之间的经验余量（2026-12-10 max 评审 r3 席 A I-2 勘正；原注释称上界 1.25 与事实不符）。
+# 可以远超涨跌停——全池复算合法相邻比最大 1.9895（512000.SH 除息步）、近 60 根窗内最大 1.25
+# （688498.SH 跌停日）；旧注释写「1.58（688256.SH 05-07→05-08）/ 近窗约 1.20」，其中 1.58 那对
+# 系近 250 根口径的最大而非全池最大（2026-12-12 max 评审 r4 A-M4 全池复算勘正）。2.5 取的是
+# 「高于全池合法最大、低于 ×10 坑叠涨跌后的下界」之间的经验余量（余量 1.26 倍）。
 SCALE_MISMATCH_RATIO = 2.5
 SCALE_NOTE = "价位与序列量级不符，多周期留空"       # 接缝断裂：快照价 vs as_of 前最后一根收盘
 SERIES_BREAK_NOTE = "序列内量级断裂，多周期留空"     # 窗内断裂：序列自身某相邻两根差一个量级
@@ -131,13 +132,38 @@ def _scale_broken(points: Sequence[float]) -> bool:
     写入端单位守卫用 10×（market_data_io.UNIT_BREAK_RATIO），这里收紧到 2.5×：
     ① ×10 坑叠上当日真实涨跌后比值会落到 10 以内（562800 首案：快照 6.72 vs 序列 0.682
        = 9.85），10× 拦不住；② 阈值的依据见 SCALE_MISMATCH_RATIO 处注释——不复权序列的
-       合法相邻比在除权日可到 1.58（池内实测），近窗合法最大约 1.20，2.5 是两者之外的经验
-       余量，不是从涨跌停上界推出的。快照价与 as_of 前最后一根收盘的接缝也算相邻一对。
+       合法相邻比全池实测最大 1.9895（除息步）、近 60 根窗内最大 1.25（跌停日），2.5 是其外
+       的经验余量、不是从涨跌停上界推出的（r4 A-M4 勘正后的数字）。快照价与 as_of 前最后一根
+       收盘的接缝也算相邻一对。
     """
     return any(
         left / right >= SCALE_MISMATCH_RATIO or right / left >= SCALE_MISMATCH_RATIO
         for left, right in zip(points, points[1:])
     )
+
+
+BEIJING = timezone(timedelta(hours=8))
+
+
+def _iso_date(value: str | None) -> str | None:
+    """ISO 时刻串 → 北京日期（YYYY-MM-DD）；解析不了的非常规串退回截前 10 位（原行为）。
+
+    r4 A-M10：generated_at 三级兜底此前格式不统一（日期 / UTC 微秒 ISO / 本地 ISO），且 UTC 串
+    直接截前 10 位会把北京 0-8 点的导出标成前一天——三级统一归一到北京日期，reader 顶部标签
+    「取前 10 位」契约不变。
+    """
+    if not value:
+        return None
+    value = value.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return value
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return value[:10] or None
+    if moment.tzinfo is None:
+        moment = moment.astimezone()   # 朴素时刻按本机时区（与 exported 的生成口径一致）
+    return moment.astimezone(BEIJING).date().isoformat()
 
 
 def prior_closes(data_root: Path, ticker: str, as_of: str | None) -> list[float]:
@@ -186,7 +212,7 @@ def build_row(quote: dict[str, Any], prior: Sequence[float], as_of: str | None) 
     points = [*prior, price]
     row["price"] = price
     row["chg_1D"] = _pct(_finite(quote.get("changesPercentage")))
-    series_broken = False   # 窗内断裂（不含接缝）：读数置空之外还要在来源列留痕
+    series_broken = False   # 窗内断裂（窗口切片末端就是快照价，天然含接缝对）：置空之外还要留痕；接缝的独立留痕分支见下
     for key, window in WINDOWS:
         base = prior[-window] if len(prior) >= window else None
         broken = base is not None and _scale_broken(points[-(window + 1):])
@@ -238,7 +264,8 @@ def build_market_data(snapshot: dict[str, Any], data_root: Path, *,
         # 行情日标签的取用顺序：最大 as_of > 快照抓取时刻 > 导出时刻。as_of 全缺时直接写导出时刻，
         # 会把「今天重新导出的一份旧快照」标成今天（2026-12-10 max 评审 r3 席 A M-1）——
         # fetched_at 才是这批价格的时间；reader 只在 generated_at 非空时才显示，故最后仍兜导出时刻。
-        "generated_at": as_of_days[-1] if as_of_days else (fetched_at or exported),
+        # 后两级经 _iso_date 归一到北京日期（r4 A-M10：格式统一 + 0-8 点导出不标前一天）。
+        "generated_at": as_of_days[-1] if as_of_days else (_iso_date(fetched_at) or _iso_date(exported) or exported[:10]),
         "exported_at": exported,
         "fetched_at": fetched_at,
         "snapshot": snapshot_file,
