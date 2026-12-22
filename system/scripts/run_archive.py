@@ -372,6 +372,36 @@ def normalized_evidence_sha256(path) -> str:
 # 库 API（Task 4 持久化钩子导入；全部失败抛异常，不吞）
 # ---------------------------------------------------------------------------
 
+def watch_backfill_conflicts(data_root, trade_date: str,
+                             now: datetime | None = None) -> list[dict]:
+    """watch 查重：同 trade_date 已入账的「补做行」清单（started_at 晚于 trade_date 的 open）。
+
+    背景=2026-12-16 双会话重复补做同一 12-15 收盘档（RUN-…-1126/1132 同 trade_date
+    各自 open/close + 飞书双推，friction-log 同日条）。watch 正常形态=每个交易日两笔
+    实时档（日间 + 收盘，started_at 日 == trade_date），裸查同 trade_date 会天天误报；
+    补做行的判别键=started_at 日 > trade_date——第二笔补做 open 时第一笔补做已在账，
+    即命中（首笔补做与实时双档均不告警）。返回 [{run_id, started_at, closed}]，
+    closed=已有同 run_id close 行；open 未 close 的行照返（closed=False，提示可能
+    另一会话进行中）。只读，不改账本。
+    """
+    anchor = date.fromisoformat(str(trade_date))
+    rows, _ = _read_rows_strict(ledger_path(data_root))
+    closed_ids = {r.get("run_id") for r in rows if r.get("type") == "close"}
+    out: list[dict] = []
+    for r in rows:
+        if r.get("type") != "open" or r.get("kind") != "watch":
+            continue
+        if str(r.get("trade_date")) != str(trade_date):
+            continue
+        started = _parse_dt(r.get("started_at"))
+        if started is None or started.date() <= anchor:
+            continue  # 实时档（started 日 == trade_date）=正常日间/收盘双档
+        out.append({"run_id": r.get("run_id", ""),
+                    "started_at": r.get("started_at", ""),
+                    "closed": r.get("run_id") in closed_ids})
+    return out
+
+
 def append_open(data_root, kind: str, trade_date: str, now: datetime | None = None) -> str:
     """写 open 行（started_at / git_head 如实记录），返回 run_id。
 
@@ -384,6 +414,16 @@ def append_open(data_root, kind: str, trade_date: str, now: datetime | None = No
     except ValueError as exc:
         raise ValueError(f"trade_date 非法：{trade_date!r}（YYYY-MM-DD）") from exc
     started = now or _now()
+    if kind == "watch":
+        # 补做查重（用户 2026-12-16 拍板落地）：第二笔补做 open 前提示先行行，
+        # 只告警不阻断——确属重做的走先行行 amend 勘注（friction-log 2026-12-16 条）
+        for c in watch_backfill_conflicts(data_root, str(trade_date), now=started):
+            state = "已 close" if c["closed"] else "open 未 close（可能另一会话进行中）"
+            print(f"⚠️ watch 查重：trade_date {trade_date} 已有补做入账行 "
+                  f"{c['run_id']}（started_at {c['started_at']}，{state}）——"
+                  "同一交易日重复补做疑云（并行会话重复执行同指令风险）；"
+                  "若非有意重做请先停下核对，确属重做请对先行行走 amend 勘注",
+                  file=sys.stderr)
     result: dict[str, str] = {}
 
     def _open_row(rows: list[dict]) -> dict:

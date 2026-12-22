@@ -855,3 +855,41 @@ def test_abort_reason_redacted_on_disk(data_root: Path) -> None:
     raw = ledger_lines(data_root)[-1]
     assert "FAKEFMPKEY0123456789ABCDEF" not in raw
     assert "apikey=[REDACTED]" in raw
+
+
+# watch open 补做查重（用户 2026-12-16 拍板落地）：同 trade_date 已有补做入账行
+# （started_at 日 > trade_date）→ stderr ⚠️ 提示、不阻断；正常实时双档（started 日
+# == trade_date）与首笔补做不告警。背景=双会话重复补做 12-15（friction-log 同日条）。
+def test_second_backfill_warns_closed_prior(data_root: Path, tmp_path: Path,
+                                               capsys) -> None:
+    write_report(tmp_path)
+    first = RA.append_open(data_root, "watch", "2026-11-02", now=NOW)  # 补做（open 日 > trade_date）
+    RA.append_close(data_root, first, report="output/r.md")
+    RA.append_open(data_root, "watch", "2026-11-04", now=LATER)  # 同日实时档，不参与
+    assert "查重" not in capsys.readouterr().err
+    second = RA.append_open(data_root, "watch", "2026-11-02", now=LATER + timedelta(minutes=1))
+    err = capsys.readouterr().err
+    assert "watch 查重" in err and first in err
+    assert "已 close" in err and "amend 勘注" in err
+    assert second.startswith("RUN-")  # 只提示不阻断
+
+def test_first_backfill_no_warning(data_root: Path, capsys) -> None:
+    RA.append_open(data_root, "watch", "2026-11-02", now=NOW)
+    assert "查重" not in capsys.readouterr().err
+
+def test_same_day_realtime_pair_no_warning(data_root: Path, capsys) -> None:
+    # 正常形态：同一 trade_date 的日间+收盘两笔实时档（started 日 == trade_date）
+    RA.append_open(data_root, "watch", "2026-11-04", now=NOW)
+    RA.append_open(data_root, "watch", "2026-11-04", now=LATER)
+    assert "查重" not in capsys.readouterr().err
+
+def test_unclosed_prior_warns_pending_state(data_root: Path, capsys) -> None:
+    first = RA.append_open(data_root, "watch", "2026-11-02", now=NOW)  # 无 close
+    RA.append_open(data_root, "watch", "2026-11-02", now=LATER)
+    err = capsys.readouterr().err
+    assert "watch 查重" in err and first in err and "open 未 close" in err
+
+def test_non_watch_kind_no_warning(data_root: Path, capsys) -> None:
+    RA.append_open(data_root, "batch-series", "2026-11-02", now=NOW)
+    RA.append_open(data_root, "batch-series", "2026-11-02", now=LATER)
+    assert "查重" not in capsys.readouterr().err

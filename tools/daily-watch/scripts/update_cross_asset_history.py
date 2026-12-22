@@ -72,6 +72,11 @@ CROSS_ASSET_HISTORY_SECIDS: dict[str, str] = {
     "CL=F": "102.CL00Y",
     "BZ=F": "112.B00Y",
     "HSTECH": "124.HSTECH",
+    # 000832 中证转债（2026-12-16 接线，R20261216-02/Q-20261216-02③）：中证指数公司
+    # 发布，东财沪市指数段 secid=1.000832，与 fetch_market_data.EASTMONEY_GLOBAL_SYMBOLS
+    # 同 secid（合同测试同票同值）。禁走 mootdx 指数管道：TDX 的 000832 是另一只指数
+    # （12-16 实测 level ~1136 ≠ CSI 428——影子序列防护，friction-log 同日条）。
+    "000832": "1.000832",
 }
 
 # 票级历史主源覆盖（东财深度受限的票）： Nasdaq 官方 historical API 主源、

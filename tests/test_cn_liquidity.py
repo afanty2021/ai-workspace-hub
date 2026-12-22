@@ -199,5 +199,135 @@ class MainDegradeTests(unittest.TestCase):
         self.assertEqual(rc, 1)
 
 
+class CbValuationTests(unittest.TestCase):
+    """转债估值聚合（2026-12-16 接线，R20261216-02/Q-20261216-02②）：集思录 webapi
+    免登录口径——过滤/聚合/拉取重试。"""
+
+    def _bond(self, price, parity, prem, ytm) -> dict:
+        return {"price": price, "convert_value": parity,
+                "premium_rt": prem, "ytm_rt": ytm}
+
+    def test_active_filter(self) -> None:
+        bonds = [
+            self._bond(118.0, 100.0, 18.0, -1.2),      # 正常 ✓
+            self._bond(105.5, 95.0, 11.1, 0.8),        # 正常 ✓
+            self._bond(None, 80.0, 30.0, 1.0),         # 无现价剔除
+            self._bond(100.0, 100.0, "x", 1.0),        # 溢价率非数值剔除
+            self._bond(100.0, 100.0, 999.0, 1.0),      # 溢价率带外剔除（登录墙占位值）
+            self._bond(10.0, 50.0, 30.0, 5.0),         # 价格 <20 异常剔除
+        ]
+        quotes = ucl.active_cb_quotes(bonds)
+        self.assertEqual(quotes, [(118.0, 100.0, 18.0, -1.2), (105.5, 95.0, 11.1, 0.8)])
+
+    def test_compute_metrics_median_and_band(self) -> None:
+        quotes = [(118.0, 100.0, 18.0, -1.0), (105.5, 95.0, 11.1, 0.5),
+                  (130.0, 120.0, 8.3, -0.2),   # 平价 >110 → 不入 band
+                  (112.0, 105.0, 6.6, 1.3)]    # band 内
+        m = ucl.compute_cb_metrics(quotes, "2026-12-16", n_total=7)
+        self.assertEqual(m["date"], "2026-12-16")
+        self.assertEqual(m["n"], 4)
+        self.assertEqual(m["price_median"], round((112.0 + 118.0) / 2, 4))  # 排序 [105.5,112,118,130] 偶数取中二均
+        self.assertEqual(m["premium_median"], round((8.3 + 11.1) / 2, 4))   # [6.6,8.3,11.1,18.0]
+        self.assertEqual(m["parity_median"], round((100.0 + 105.0) / 2, 4))
+        self.assertEqual(m["ytm_median"], round((-0.2 + 0.5) / 2, 4))
+        self.assertEqual(m["premium_band_median"], round(11.1, 4))          # band 三支中位
+
+    def test_compute_metrics_insufficient_sample(self) -> None:
+        with self.assertRaises(RuntimeError):
+            ucl.compute_cb_metrics([], "2026-12-16", n_total=0)
+
+    @patch("update_cn_liquidity._jsl_post",
+           return_value={"code": 200, "data": [{"price": 118.0, "convert_value": 100.0,
+                                                "premium_rt": 18.0, "ytm_rt": -1.2}]})
+    def test_fetch_cb_bonds(self, mock_post) -> None:
+        bonds = ucl.fetch_cb_bonds()
+        self.assertEqual(len(bonds), 1)
+        self.assertEqual(mock_post.call_count, 1)
+
+    @patch("update_cn_liquidity._jsl_post",
+           side_effect=RuntimeError("jisilu webapi code=401（登录墙/限流）"))
+    def test_fetch_cb_bonds_failure_propagates(self, mock_post) -> None:
+        with self.assertRaises(RuntimeError):
+            ucl.fetch_cb_bonds()
+
+    def test_load_jsl_cookie_missing(self) -> None:
+        self.assertIsNone(ucl._load_jsl_cookie(Path(tempfile.mkdtemp())))
+
+    def test_load_jsl_cookie_bom_tolerated(self) -> None:
+        # r5 A-M6：带 BOM 首行（编辑器保存形态）此前静默 None 且与「未配置」不可区分
+        d = Path(tempfile.mkdtemp())
+        (d / "jisilu.env").write_bytes("\ufeffCB_JSL_COOKIE=abc123\n".encode("utf-8"))
+        self.assertEqual(ucl._load_jsl_cookie(d), "abc123")
+
+    @patch("update_cn_liquidity.time.sleep")
+    @patch("update_cn_liquidity.subprocess.run")
+    def test_jsl_post_non200_raises_after_retries(self, mock_run, _mock_sleep) -> None:
+        # r5 A-M7：_jsl_post 内部失败路径此前零测试锁（两发 fetch 测试整体 mock 掉它）。
+        # code!=200（登录墙/限流）→ 退避重试尽 → RuntimeError
+        mock_run.return_value = type("P", (), {"returncode": 0, "stdout": '{"code": 401}',
+                                               "stderr": ""})()
+        with self.assertRaises(RuntimeError) as ctx:
+            ucl._jsl_post("https://jisilu.invalid/webapi", None)
+        self.assertEqual(mock_run.call_count, 3)
+        self.assertIn("登录墙", str(ctx.exception))
+
+    @patch("update_cn_liquidity.time.sleep")
+    @patch("update_cn_liquidity.subprocess.run")
+    def test_jsl_post_curl_fail_raises(self, mock_run, _mock_sleep) -> None:
+        mock_run.return_value = type("P", (), {"returncode": 7, "stdout": "", "stderr": "conn"})()
+        with self.assertRaises(RuntimeError):
+            ucl._jsl_post("https://jisilu.invalid/webapi", None)
+
+    @patch("update_cn_liquidity.time.sleep")
+    @patch("update_cn_liquidity.subprocess.run")
+    def test_jsl_post_cookie_header_attached(self, mock_run, _mock_sleep) -> None:
+        # 锁「cookie 被带上」：生产疑云=已配置仍按游客口径（r5 X5），机制面首查此项
+        mock_run.return_value = type("P", (), {"returncode": 0,
+                                               "stdout": '{"code": 200, "data": []}',
+                                               "stderr": ""})()
+        ucl._jsl_post("https://jisilu.invalid/webapi", "k=v; k2=v2")
+        cmd = mock_run.call_args[0][0]
+        self.assertIn("Cookie: k=v; k2=v2", cmd)
+
+    @patch("update_cn_liquidity._anchor_trade_date", return_value="2026-12-16")
+    @patch("update_cn_liquidity.datetime")
+    @patch("update_cn_liquidity.date")
+    @patch("update_cn_liquidity.fetch_cb_bonds",
+           return_value=[{"price": 118.0, "convert_value": 100.0,
+                          "premium_rt": 18.0, "ytm_rt": -1.2}])
+    def test_update_cb_valuation_free_tier_guard(self, _mock_fetch, mock_d, mock_dt,
+                                                 _mock_anchor, tmp_path=None) -> None:
+        # r5 C-1 修复双保险：生产侧单一时间源（now.date()）+ 此处补 mock date。
+        # 此前只 mock datetime、闸门比较用真 date.today() → 只在 2026-12-16 当天能过
+        # （12-17 起必红，Q-20261220-01 冻结周检四档全红本体）。
+        from datetime import date as _d, datetime as _dt
+        mock_dt.now.return_value = _dt(2026, 12, 16, 18, 30)  # 收盘后工作日=闸门放行
+        mock_d.today.return_value = _d(2026, 12, 16)
+        root = Path(tempfile.mkdtemp())
+        with self.assertRaises(RuntimeError) as ctx:
+            ucl.update_cb_valuation(root)
+        self.assertIn("CB_JSL_COOKIE", str(ctx.exception))
+
+    @patch("update_cn_liquidity._load_jsl_cookie", return_value="stale-cookie")
+    @patch("update_cn_liquidity._anchor_trade_date", return_value="2026-12-16")
+    @patch("update_cn_liquidity.datetime")
+    @patch("update_cn_liquidity.fetch_cb_bonds",
+           return_value=[{"price": 118.0, "convert_value": 100.0,
+                          "premium_rt": 18.0, "ytm_rt": -1.2}])
+    def test_update_cb_valuation_cookie_configured_but_guest(self, _mock_fetch, mock_dt,
+                                                             _mock_anchor, _mock_ck,
+                                                             tmp_path=None) -> None:
+        # r5 A-M5：已配置未生效与未配置是两种排障路径，文案必须可区分（生产 12-16 起
+        # cookie 已配仍 n=29/30，旧文案一律写「未配置」把排障带偏）
+        from datetime import datetime as _dt
+        mock_dt.now.return_value = _dt(2026, 12, 16, 18, 30)
+        root = Path(tempfile.mkdtemp())
+        with self.assertRaises(RuntimeError) as ctx:
+            ucl.update_cb_valuation(root)
+        msg = str(ctx.exception)
+        self.assertIn("CB_JSL_COOKIE", msg)
+        self.assertIn("仍按游客口径", msg)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -531,5 +531,26 @@ class SinaSourceTests(unittest.TestCase):
         self.assertEqual(secids, ["102.CL00Y", "112.B00Y"])
 
 
+class CsiConvertibleIndex000832Tests(unittest.TestCase):
+    """000832 中证转债接线锁（R20261216-02/Q-20261216-02③，2026-12-16）：两表同
+    secid + 只走东财 kline——mootdx/TDX 的 000832 是另一只指数（12-16 实测 level
+    ~1136 ≠ CSI 428），禁入影子序列。"""
+
+    def test_history_table_entry(self) -> None:
+        self.assertEqual(ucah.CROSS_ASSET_HISTORY_SECIDS.get("000832"), "1.000832")
+
+    def test_realtime_table_entry_identical(self) -> None:
+        import fetch_market_data as fmd
+        self.assertEqual(fmd.EASTMONEY_GLOBAL_SYMBOLS.get("000832"),
+                         ucah.CROSS_ASSET_HISTORY_SECIDS.get("000832"))
+
+    def test_forbidden_in_core_indices_shadow_guard(self) -> None:
+        # r5 A-M11：影子序列防护第三层（前两层=清单制 _CORE_INDICES+裸码禁入
+        # _cn_quote_symbol）此前无测试锁——未来误把 000832 加进核心指数清单直接红
+        # （TDX 同码是另一只指数，level ~1136 ≠ CSI 428）
+        import update_market_series as ums
+        self.assertNotIn("000832", ums._CORE_INDICES)
+
+
 if __name__ == "__main__":
     unittest.main()
