@@ -86,6 +86,45 @@ class FredParseTests(unittest.TestCase):
         self.assertEqual(rows, [])
 
 
+class FredRetryTests(unittest.TestCase):
+    """FRED 两路 HTTP 层重试（2026-12-22 修根）：12-17 档 read timeout、12-19 档
+    403 Forbidden=边缘间歇拒连同族第 2 次，单发裸请求把瞬时抖动放大成多日缺口。
+    锁：首败次成 / 3 发全败抛原异常 / 确定性 4xx 不重试。"""
+
+    @staticmethod
+    def _http_error(status: int) -> _rq.HTTPError:
+        resp = MagicMock()
+        resp.status_code = status
+        return _rq.HTTPError(str(status), response=resp)
+
+    def test_retry_recovers_transient_timeout(self) -> None:
+        csv_text = "observation_date,BAMLH0A0HYM2\n2026-12-15,3.91\n"
+        good = _fred_response(csv_text)
+        with patch("update_us_liquidity.requests.get",
+                   side_effect=[_rq.ReadTimeout("t1"), good]) as mock_get, \
+                patch("update_us_liquidity.time.sleep") as mock_sleep:
+            rows = uul.fetch_hy_oas_rows_fred("2026-12-15", "2026-12-18")
+        self.assertEqual([r["value"] for r in rows], [391.0])
+        self.assertEqual(mock_get.call_count, 2)      # 首败次成
+        mock_sleep.assert_called_once_with(2.0)       # 首段退避
+
+    def test_retry_exhausted_reraises_last(self) -> None:
+        with patch("update_us_liquidity.requests.get",
+                   side_effect=self._http_error(403)) as mock_get, \
+                patch("update_us_liquidity.time.sleep"):
+            with self.assertRaises(_rq.HTTPError):
+                uul.fetch_hy_oas_rows_fred("2026-12-15", "2026-12-18")
+            self.assertEqual(mock_get.call_count, 3)  # 3 发全败才放弃
+
+    def test_deterministic_4xx_no_retry(self) -> None:
+        with patch("update_us_liquidity.requests.get",
+                   side_effect=self._http_error(404)) as mock_get, \
+                patch("update_us_liquidity.time.sleep"):
+            with self.assertRaises(_rq.HTTPError):
+                uul.fetch_rrp_rows_fred("2026-12-15", "2026-12-18")
+            self.assertEqual(mock_get.call_count, 1)  # 确定性 4xx 立即抛不重试
+
+
 class LedgerKindContractTests(unittest.TestCase):
     """接线契约：batch-us-liquidity 必须在 run_archive kind 白名单——不在则
     open 被 sentinel 降级吞掉，数据写入不进账本（2026-11-22 接线首跑当场抓获）。"""

@@ -52,6 +52,37 @@ FRED_HYOAS_ID = "BAMLH0A0HYM2"
 HY_SERIES = "us-hy-oas"
 HY_SERIES_NAME = "美国高收益债期权调整利差（HY OAS）"
 
+_RETRY_ATTEMPTS = 3
+_RETRY_BACKOFF_S = (2.0, 5.0)
+
+
+def _get_with_retry(url: str, params: dict[str, str]) -> requests.Response:
+    """GET + HTTP 层重试（FRED 两路专用：RRP 备份 + HY OAS 单源）。
+
+    覆盖瞬时形态：超时/连接错误 + 403/429/5xx 退避重试；其余 4xx=确定性失败
+    立即抛。全败抛最后一次原异常——调用方告警/missing 语义不变。
+    2026-12-22 修根（同族第 2 次触发）：12-17 档 read timeout、12-19 档 403
+    Forbidden，本机→fred.stlouisfed.org 边缘间歇拒连，单发裸请求只能靠次日档
+    自愈、遇档位连暗即放大成多日缺口；NY Fed 主源维持原 1 次重试不动。
+    """
+    last_exc: Exception | None = None
+    for attempt in range(_RETRY_ATTEMPTS):
+        try:
+            resp = requests.get(url, params=params, timeout=DEFAULT_TIMEOUT)
+            resp.raise_for_status()
+            return resp
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            if status is None or (status not in (403, 429) and status < 500):
+                raise  # 确定性 4xx 不重试
+            last_exc = exc
+        except requests.RequestException as exc:  # Timeout/ConnectionError 等
+            last_exc = exc
+        if attempt < _RETRY_ATTEMPTS - 1:
+            time.sleep(_RETRY_BACKOFF_S[min(attempt, len(_RETRY_BACKOFF_S) - 1)])
+    assert last_exc is not None
+    raise last_exc
+
 
 def fetch_rrp_rows_nyfed(start: str, end: str) -> list[dict[str, Any]]:
     """NY Fed markets API → [{date, value}]（value=十亿美元，正序）。
@@ -81,13 +112,9 @@ def fetch_rrp_rows_nyfed(start: str, end: str) -> list[dict[str, Any]]:
 
 def fetch_rrp_rows_fred(start: str, end: str) -> list[dict[str, Any]]:
     """FRED fredgraph.csv → [{date, value}]（值即十亿美元，正序；窗口外/缺失剔除）。"""
-    resp = requests.get(
-        FRED_RRP_CSV_URL,
-        timeout=DEFAULT_TIMEOUT,
-        # cosd 限定起始日=窗口起点，不拉全量历史（RRPONTSYD 2003 年起 5800+ 行；
-        # sibling fetch_market_data 2026-10-31 判例同款，r3 I-2 补齐同族换位形态）。
-        params={"id": "RRPONTSYD", "cosd": start},
-    )
+    # cosd 限定起始日=窗口起点，不拉全量历史（RRPONTSYD 2003 年起 5800+ 行；
+    # sibling fetch_market_data 2026-10-31 判例同款，r3 I-2 补齐同族换位形态）。
+    resp = _get_with_retry(FRED_RRP_CSV_URL, {"id": "RRPONTSYD", "cosd": start})
     resp.raise_for_status()
     rows: list[dict[str, Any]] = []
     reader = csv.DictReader(io.StringIO(resp.text))
@@ -111,11 +138,7 @@ def fetch_hy_oas_rows_fred(start: str, end: str) -> list[dict[str, Any]]:
 
     cosd 限定起始日（同 fetch_rrp_rows_fred，不拉 1996 年起全量）；
     「.」=FRED 缺失标记剔除。"""
-    resp = requests.get(
-        FRED_RRP_CSV_URL,
-        timeout=DEFAULT_TIMEOUT,
-        params={"id": FRED_HYOAS_ID, "cosd": start},
-    )
+    resp = _get_with_retry(FRED_RRP_CSV_URL, {"id": FRED_HYOAS_ID, "cosd": start})
     resp.raise_for_status()
     rows: list[dict[str, Any]] = []
     reader = csv.DictReader(io.StringIO(resp.text))
