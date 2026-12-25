@@ -5,11 +5,11 @@
     <key>Label</key>
     <string>ai.workspace-hub.qlib-download</string>
     <key>Comment</key>
-    <string>qlib A 股行情下载 21:00 主 / 23:00 失败重试——launchd 迁移试点（2026-12-24），与 app automation-59bdf7a0 并行双跑无害（脚本内置实例锁+幂等）</string>
+    <string>qlib A 股行情下载 21:00 主 / 23:00 失败重试——launchd 迁移试点（2026-12-24）。r6/D6 拍板：app automation-59bdf7a0 由用户在 Automations 页暂停转正（暂停前同刻双发由下载脚本实例锁+幂等兜底，TOCTOU 已知限制见 qlib_download.sh 头注）；失败检出=包装器 rc≠0 落 data/.state/launchd-failures.jsonl（r6 I-5/D5）</string>
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/qlib_download.sh</string>
+        <string>/Users/berton/github/invest/ai-workspace-hub/tools/cron/qlib_download.sh</string>
     </array>
     <key>StartCalendarInterval</key>
     <array>

@@ -9,8 +9,8 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/run_zcode_prompt.sh</string>
-        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/prompts/premarket-0835.txt</string>
+        <string>/Users/berton/github/invest/ai-workspace-hub/tools/cron/run_zcode_prompt.sh</string>
+        <string>/Users/berton/github/invest/ai-workspace-hub/tools/cron/prompts/premarket-0835.txt</string>
         <string>premarket-0835</string>
     </array>
     <key>StartCalendarInterval</key>

@@ -6,6 +6,12 @@
 （TIP/ERP 的 friction 门槛只覆盖脚本级失败）。本脚本从 ~/.zcode 库的**只读副本**扫
 近 48h 运行记录，点名 failed 与卡死 running 档；恒 exit 0（仪表级，不阻塞盘前档）。
 
+2026-12-25 r6 扩展（I-5/D5，launchd 迁移后四档不在 app 库）：同扫 launchd 包装器
+失败状态文件 `data/.state/launchd-failures.jsonl`（rc≠0 时包装器追加一行 JSON，
+见 tools/cron/run_zcode_prompt.sh 等三个包装器头注）——「wrapper 本地日志兜底」不是
+检出，本文件才是。文件不存在=尚无失败记录（不算失败）。另落 M-3：DB 副本两读
+一致性（撕裂读点名）+ sqlite3.Error 不再炸非零退出（恒 exit 0 契约）。
+
 用法::
 
     automation_runs_health.py            # 默认扫描窗口 48h
@@ -13,15 +19,17 @@
 
 输出（人类可读，盘前会话逐行转引）::
 
-    [automation-runs-health] 窗口 48h：failed=2 卡死running=1 asleep=3 正常=N
+    [automation-runs-health] 窗口 48h：failed=2 卡死running=1 asleep=3 正常=N launchd失败=1
       FAILED automation-xxxx…（盘后数据批量）trigger=schedule 12-21 18:10 error=None（无诊断信息）
       RUNNING-STUCK automation-yyyy…（美元流动性档）12-19 18:10 卡死 41h（updated 未再推进）
+      LAUNCHD-FAIL us-liquidity-slot rc=1 2026-12-25 18:26:01 log=~/Library/Logs/…
     [automation-runs-health] 全部干净
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sqlite3
 import sys
@@ -31,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_DB = Path.home() / ".zcode" / "v2" / "tasks-index.sqlite"
+DEFAULT_LAUNCHD_FAILURES = Path(__file__).resolve().parents[2] / "data" / ".state" / "launchd-failures.jsonl"
 SIDECARS = ("-wal", "-shm")
 STUCK_RUNNING_MINUTES = 60  # running 超过 60 分钟未推进=卡死
 
@@ -61,6 +70,36 @@ def _read_runs_once(db_path: Path) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _read_launchd_failures(path: Path, hours: int, now: datetime) -> list[str]:
+    """扫 launchd 包装器失败状态文件（r6 I-5/D5）：近窗 rc≠0 行逐条点名。
+
+    文件不存在=尚无失败记录，静默返回空（口径同 feishu-sent.jsonl「未接线跳过」）。
+    不可解析行也点名（状态文件本身坏了必须可见，不静默吞）。
+    """
+    if not path.is_file():
+        return []
+    cutoff = now - timedelta(hours=hours)
+    lines: list[str] = []
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            rec = json.loads(raw)
+            ts_str = str(rec.get("ts", ""))
+            ts_dt = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
+        except (json.JSONDecodeError, ValueError):
+            lines.append(f"  LAUNCHD-FAIL 不可解析行（状态文件损坏嫌疑）: {raw[:100]}")
+            continue
+        if ts_dt < cutoff:
+            continue
+        slot = rec.get("slot") or "?"
+        rc = rec.get("rc", "?")
+        stage = f" stage={rec['stage']}" if rec.get("stage") else ""
+        lines.append(f"  LAUNCHD-FAIL {slot} rc={rc}{stage} {ts_str} log={rec.get('log', '-')}")
+    return lines
+
+
 def _fmt_ts(ms: Any) -> str:
     try:
         return datetime.fromtimestamp(int(ms) / 1000).strftime("%m-%d %H:%M")
@@ -69,13 +108,22 @@ def _fmt_ts(ms: Any) -> str:
 
 
 def scan(db_path: Path = DEFAULT_DB, hours: int = 48,
-         now: datetime | None = None) -> list[str]:
-    """近窗扫描，返回人类可读行列表（首行=汇总；无异常=仅汇总一行「全部干净」）。"""
+         now: datetime | None = None,
+         launchd_path: Path = DEFAULT_LAUNCHD_FAILURES) -> list[str]:
+    """近窗扫描，返回人类可读行列表（首行=汇总；无异常=仅汇总一行「全部干净」）。
+
+    r6 M-3：库副本连读两遍比对（撕裂读嫌疑点名，以第二读为准）；
+    r6 I-5/D5：同扫 launchd 包装器失败状态文件。
+    """
     now = now or datetime.now()
     cutoff = now - timedelta(hours=hours)
     lines: list[str] = []
     failed = stuck = asleep = ok = 0
-    for r in _read_runs_once(db_path):
+    rows_first = _read_runs_once(db_path)
+    rows = _read_runs_once(db_path)
+    if rows_first != rows:
+        lines.append("  两读不一致（撕裂读嫌疑）——以第二读为准，建议下轮复查")
+    for r in rows:
         created = r.get("created_at")
         try:
             created_dt = datetime.fromtimestamp(int(created) / 1000)
@@ -108,10 +156,11 @@ def scan(db_path: Path = DEFAULT_DB, hours: int = 48,
             asleep += 1
         else:
             ok += 1
+    launchd_lines = _read_launchd_failures(launchd_path, hours, now)
     summary = (f"[automation-runs-health] 窗口 {hours}h：failed={failed} "
-               f"卡死running={stuck} asleep={asleep} 正常/进行中={ok}")
-    if failed or stuck:
-        return [summary] + lines
+               f"卡死running={stuck} asleep={asleep} 正常/进行中={ok} launchd失败={len(launchd_lines)}")
+    if failed or stuck or launchd_lines:
+        return [summary] + lines + launchd_lines
     return [f"{summary}（asleep/failed 明细略——无 failed 无卡死）" if asleep else
             "[automation-runs-health] 全部干净"]
 
@@ -120,12 +169,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="automation 档位健康扫描（只读库副本，恒 exit 0）")
     parser.add_argument("--hours", type=int, default=48, help="扫描窗口小时数（默认 48）")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="库路径（测试注入用）")
+    parser.add_argument("--launchd-failures", type=Path, default=DEFAULT_LAUNCHD_FAILURES,
+                        help="launchd 包装器失败状态文件路径（测试注入用）")
     args = parser.parse_args(argv)
     try:
-        for line in scan(args.db, hours=args.hours):
+        for line in scan(args.db, hours=args.hours, launchd_path=args.launchd_failures):
             print(line)
     except FileNotFoundError as exc:
         print(f"[automation-runs-health] 库不存在（未接线环境跳过不算失败）: {exc}")
+    except sqlite3.Error as exc:
+        # r6 M-3：撕裂读/库损坏只点名不炸非零（恒 exit 0 契约；旧版只捕 FileNotFoundError）
+        print(f"[automation-runs-health] 库不可读（撕裂或损坏，跳过不算失败）: {exc}")
     return 0
 
 

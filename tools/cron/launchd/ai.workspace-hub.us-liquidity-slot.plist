@@ -5,11 +5,11 @@
     <key>Label</key>
     <string>ai.workspace-hub.us-liquidity-slot</string>
     <key>Comment</key>
-    <string>每日 18:25 美元流动性+美股定价序列（ON RRP/HY OAS/达摩达兰 ERP/TIP 金丝雀）——18:25 独立档 launchd 迁移试点（2026-12-24），与 app automation-2b56f6a0 并行双跑无害（脚本幂等）</string>
+    <string>每日 18:25 美元流动性+美股定价序列（ON RRP/HY OAS/达摩达兰 ERP/TIP 金丝雀）——18:25 独立档 launchd 迁移试点（2026-12-24）。r6/D4 勘正：app automation-2b56f6a0 已于 12-24 18:31 暂停，本档为唯一派发者（原「并行双跑无害」句退役）；失败检出=包装器 rc≠0 落 data/.state/launchd-failures.jsonl（r6 I-5/D5）</string>
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
-        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/us_liquidity_slot.sh</string>
+        <string>/Users/berton/github/invest/ai-workspace-hub/tools/cron/us_liquidity_slot.sh</string>
     </array>
     <key>StartCalendarInterval</key>
     <dict>
