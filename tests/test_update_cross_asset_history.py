@@ -800,8 +800,11 @@ class CsiConvertibleIndex000832Tests(unittest.TestCase):
         # r5 A-M11：影子序列防护第三层（前两层=清单制 _CORE_INDICES+裸码禁入
         # _cn_quote_symbol）此前无测试锁——未来误把 000832 加进核心指数清单直接红
         # （TDX 同码是另一只指数，level ~1136 ≠ CSI 428）
+        # r6 I-3 实修（2026-12-25）：初版断言 `assertNotIn("000832", ums._CORE_INDICES)`
+        # 系空锁——清单元素是 dict，字符串与 dict 永不相等恒绿（席 A 变异 M9 零杀）；
+        # 改取 code 字段列表后 M9 形态立红（本会话变异复验）。
         import update_market_series as ums
-        self.assertNotIn("000832", ums._CORE_INDICES)
+        self.assertNotIn("000832", [d.get("code") for d in ums._CORE_INDICES])
 
 
 if __name__ == "__main__":
