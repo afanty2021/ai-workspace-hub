@@ -2,14 +2,17 @@
 
 覆盖：klines 解析（7 列/坏行/amount 指纹）、beg 增量判定（浅 series 全窗口）、
 batch 档权威覆盖快照行、节流重试的请求侧效果（mock 计数）、
-Nasdaq 历史主源（^SOX 深度受限的票级覆盖：解析/合流/东财降级/main 分发）、
-新浪全球期货日线主源（XAUUSD=X 无东财 secid：JSONP 解析/合流/无降级 fail）。
+Nasdaq 历史主源（^SOX/^IXIC 深度受限与预算迁移的票级覆盖：解析/合流/东财降级/main 分发）、
+新浪全球期货日线主源（XAUUSD=X 无东财 secid + HG00Y 带东财降级：JSONP 解析/合流/
+无降级 fail/降级 ×100 scale）、
+腾讯 ifzq / 中证官网 / FRED 主源（Q-20261225-02 全做：解析/链式降级/源链分发）。
 """
 
 from __future__ import annotations
 
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from datetime import date, timedelta
@@ -335,7 +338,7 @@ class NasdaqSourceTests(unittest.TestCase):
                 patch("update_cross_asset_history.date") as fake_date:
             fake_date.today.return_value = fake_today
             status = ucah.update_ticker(self.root, "^SOX", "251.SOX",
-                                        backfill_days=800, history_source="nasdaq")
+                                        backfill_days=800)
         self.assertEqual(status, "written")
         params = mock_get.call_args.kwargs["params"]
         self.assertEqual(params["assetclass"], "index")
@@ -366,7 +369,7 @@ class NasdaqSourceTests(unittest.TestCase):
                                 _kline_response(["2026-11-06,9495.21,9390.25,9627.26,9221.35,0,0"])]) as mock_get, \
                 patch("update_cross_asset_history.time.sleep"):
             status = ucah.update_ticker(self.root, "^SOX", "251.SOX",
-                                        backfill_days=800, history_source="nasdaq")
+                                        backfill_days=800)
         self.assertEqual(status, "written")
         self.assertEqual(mock_get.call_count, 3)  # nasdaq×2（含重试）+ 东财×1
         import json
@@ -388,7 +391,7 @@ class NasdaqSourceTests(unittest.TestCase):
                    side_effect=[empty, _kline_response(["2026-11-06,9495.21,9390.25,9627.26,9221.35,0,0"])]) as mock_get, \
                 contextlib.redirect_stderr(captured):
             status = ucah.update_ticker(self.root, "^SOX", "251.SOX",
-                                        backfill_days=800, history_source="nasdaq")
+                                        backfill_days=800)
         self.assertEqual(status, "written")
         self.assertEqual(mock_get.call_count, 2)  # 空成功不重试 + 东财×1
         self.assertIn("Nasdaq 历史返回空", captured.getvalue())
@@ -453,7 +456,7 @@ class SinaSourceTests(unittest.TestCase):
         with patch("update_cross_asset_history.requests.get",
                    return_value=self._sina_mock()) as mock_get:
             status = ucah.update_ticker(self.root, "XAUUSD=X", "",
-                                        backfill_days=800, history_source="sina")
+                                        backfill_days=800)
         self.assertEqual(status, "written")
         self.assertEqual(mock_get.call_args.kwargs["params"], {"symbol": "XAU"})
         import json
@@ -472,7 +475,7 @@ class SinaSourceTests(unittest.TestCase):
                    side_effect=_rq.exceptions.ConnectionError("sina down")) as mock_get, \
                 patch("update_cross_asset_history.time.sleep"):
             status = ucah.update_ticker(self.root, "XAUUSD=X", "",
-                                        backfill_days=800, history_source="sina")
+                                        backfill_days=800)
         self.assertEqual(status, "fail")
         self.assertEqual(mock_get.call_count, 2)  # 1 次 + 重试 1 次，未再打东财
 
@@ -487,35 +490,48 @@ class SinaSourceTests(unittest.TestCase):
             ucah.main(["--tickers", "600276.SH"])
 
 
-    def test_main_dispatch_routes_sox_to_nasdaq_and_tnx_to_eastmoney(self) -> None:
-        # main 按 NASDAQ_HISTORY_SYMBOLS 分发：^SOX 出 index 参数、^TNX 出 klt 参数
-        # （resolve_data_root 在 main 内局部 import → patch 源模块 market_data_io；
-        # mock 给有效行——空数据会按设计降级东财，分发断言就不成立了）
+    def test_main_dispatch_routes_sox_to_nasdaq_and_tnx_to_fred(self) -> None:
+        # main 按 HISTORY_SOURCE_CHAINS 分发：^SOX 出 Nasdaq index 参数、^TNX 出
+        # FRED id 参数（Q-20261225-02）（resolve_data_root 在 main 内局部 import
+        # → patch 源模块 market_data_io；mock 给有效行——空数据会按设计降级，
+        # 分发断言就不成立了）。FRED 走 _get_with_retry 需 resp.text。
         with patch("update_cross_asset_history.requests.get", return_value=_nasdaq_response([
                 _nasdaq_row("11/06/2026", "9,390.25", "9,495.21", "9,627.26", "9,221.35"),
         ])) as mock_get, \
                 patch("market_data_io.resolve_data_root", return_value=self.root):
             ucah.main(["--tickers", "^SOX"])
         self.assertIn("assetclass", mock_get.call_args.kwargs["params"])
+        fred_resp = MagicMock()
+        fred_resp.raise_for_status.return_value = None
+        fred_resp.text = "DATE,VALUE\n2026-11-06,4.64\n"
         with patch("update_cross_asset_history.requests.get",
-                   return_value=_kline_response(["2026-11-07,1,2,3,4,0,0"])) as mock_get, \
+                   return_value=fred_resp) as mock_get, \
                 patch("market_data_io.resolve_data_root", return_value=self.root):
             ucah.main(["--tickers", "^TNX"])
-        self.assertIn("klt", mock_get.call_args.kwargs["params"])
+        self.assertEqual(mock_get.call_args.kwargs["params"]["id"], "DGS10")
 
-    def test_main_dispatch_routes_gspc_dji_to_eastmoney_secids(self) -> None:
-        # max 评审 I-1（2026-11-11）：^GSPC/^DJI 历史 secid 此前只有实时侧锁
-        # （test_cn_free_sources 的 100.SPX/100.DJIA 断言），历史侧 dict 分发零
-        # 覆盖——变异 100.DJIA→100.DJI 曾 21 项全绿（回补 empty 日志可见、非静默
-        # 错数，但同族第 4 案形态）。100.DJI/100.SP500 无效（脚本内注释实证），
-        # 锁死防回退。--throttle 0 避免双票间真睡 3 秒。
-        with patch("update_cross_asset_history.requests.get", return_value=_kline_response([
-                "2026-11-10,7549.94,7520.93,7560.00,7510.00,0,0",
-        ])) as mock_get, \
+    def test_gspc_dji_tencent_primary_with_eastmoney_secid_fallback(self) -> None:
+        # Q-20261225-02：^GSPC/^DJI 主源迁腾讯 usINX/usDJI，东财 secid 降为链尾
+        # 兜底——原 max 评审 I-1 的 secid 锁（100.SPX/100.DJIA；100.DJI/100.SP500
+        # 无效）改由降级路径锁定。--throttle 0 避免双票间真睡 3 秒。
+        tc_empty = MagicMock()
+        tc_empty.raise_for_status.return_value = None
+        tc_empty.json.return_value = {"code": 0, "data": {"day": []}}
+        em_gspc = _kline_response(["2026-11-10,7549.94,7520.93,7560.00,7510.00,0,0"])
+        em_dji = _kline_response(["2026-11-10,52331.89,52231.89,52400.00,52200.00,0,0"])
+        with patch("update_cross_asset_history.requests.get",
+                   side_effect=[tc_empty, em_gspc, tc_empty, em_dji]) as mock_get, \
                 patch("market_data_io.resolve_data_root", return_value=self.root):
             ucah.main(["--tickers", "^GSPC,^DJI", "--throttle", "0"])
-        secids = [c.kwargs["params"]["secid"] for c in mock_get.call_args_list]
-        self.assertEqual(secids, ["100.SPX", "100.DJIA"])
+        em_calls = [c for c in mock_get.call_args_list if "secid" in c.kwargs.get("params", {})]
+        tc_calls = [c for c in mock_get.call_args_list
+                    if "param" in c.kwargs.get("params", {})]
+        self.assertEqual([c.kwargs["params"]["secid"] for c in em_calls],
+                         ["100.SPX", "100.DJIA"])  # 降级路径仍锁历史 secid
+        # 六字段 param 格式锁（12-25 修复轮实案：误写 7 字段时 API 静默返回空 day
+        # 数组不报错——真实请求侧的格式契约，mock 测不出，靠此断言防复发）
+        self.assertEqual([c.kwargs["params"]["param"] for c in tc_calls],
+                         ["usINX,day,,,320,qfq", "usDJI,day,,,320,qfq"])
 
     def test_main_dispatch_routes_crude_to_eastmoney_secids(self) -> None:
         # Q-20261126-11：原油历史回补与实时接线同 secid 事实（suggest API 实证
@@ -531,6 +547,237 @@ class SinaSourceTests(unittest.TestCase):
         self.assertEqual(secids, ["102.CL00Y", "112.B00Y"])
 
 
+class ParseTencentKlineTests(unittest.TestCase):
+    """腾讯 ifzq fqkline 解析（Q-20261225-02）：day 列序 [date, open, close, high,
+    low, volume]——close 第 2 列，与东财逗号串布局不同，列序错读=OHLC 静默互换。"""
+
+    def test_column_layout_and_fingerprint(self) -> None:
+        # 12-24 实测样张：usINX open 7396.35 / close 7430.93 / high 7436.59 / low 7393.87
+        payload = {"code": 0, "data": {"usINX": {"day": [
+            ["2026-12-24", "7396.35", "7430.93", "7436.59", "7393.87", "1107468737"],
+        ]}}}
+        rows = ucah.parse_tencent_kline(payload, "usINX")
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["date"], "2026-12-24")
+        self.assertEqual(row["open"], 7396.35)
+        self.assertEqual(row["close"], 7430.93)   # 第 2 列=close（腾讯布局锁）
+        self.assertEqual(row["high"], 7436.59)
+        self.assertEqual(row["low"], 7393.87)
+        self.assertEqual(row["volume"], 1107468737.0)
+        self.assertIsNone(row["amount"])
+        self.assertEqual(row["source"], "tencent-kline")
+
+    def test_bad_rows_and_volume_sentinels_skipped(self) -> None:
+        payload = {"code": 0, "data": {"hkHSTECH": {"day": [
+            ["2026-12-23", "3582.400", "bad", "3600.0", "3500.0", "1"],   # close 坏值
+            ["2026-12-24", "1.0", "2.0", "3.0", "0.5", "--"],              # volume 哨兵
+        ]}}}
+        rows = ucah.parse_tencent_kline(payload, "hkHSTECH")
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0]["volume"])
+        self.assertEqual(rows[0]["date"], "2026-12-24")
+
+    def test_empty_and_malformed_payload_return_empty(self) -> None:
+        self.assertEqual(ucah.parse_tencent_kline({"code": 0, "data": {"usINX": {"day": []}}}, "usINX"), [])
+        self.assertEqual(ucah.parse_tencent_kline({"code": 0, "data": None}, "usINX"), [])
+
+    def test_fetch_param_six_fields_contract(self) -> None:
+        # 六字段 `code,day,start,end,count,fq` 契约锁（12-25 修复轮实案：param 误写
+        # 7 字段 day,,,,320 时 API 静默返回空 day 数组不报错，mock 语法测不出
+        # 真实请求侧格式——对 fetch 函数本体断言防复发）
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"code": 0, "data": {"usINX": {"day": []}}}
+        with patch("update_cross_asset_history.requests.get", return_value=resp) as mock_get:
+            ucah.fetch_tencent_kline_rows("usINX", "2026-12-01", "2026-12-24")
+        param = mock_get.call_args.kwargs["params"]["param"]
+        self.assertEqual(param, "usINX,day,,,320,qfq")
+        self.assertEqual(len(param.split(",")), 6)
+
+
+class ParseCsiIndexPerfTests(unittest.TestCase):
+    """中证官网 index-perf 解析（Q-20261225-02）：tradeDate YYYYMMDD→ISO、
+    tradingVol（张）不混入 → volume/amount 置 None。"""
+
+    def test_date_conversion_and_none_volume(self) -> None:
+        payload = {"code": "200", "data": [{
+            "tradeDate": "20261224", "indexCode": "000832", "open": 419.29,
+            "high": 420.37, "low": 417.22, "close": 417.92,
+            "change": -0.99, "changePct": -0.24,
+            "tradingVol": 335468079.0, "tradingValue": 654.61,
+        }]}
+        rows = ucah.parse_csi_index_perf(payload)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["date"], "2026-12-24")
+        self.assertEqual(row["close"], 417.92)   # 与腾讯 sh000832 12-24 逐位一致（探针互证）
+        self.assertIsNone(row["volume"])          # tradingVol 单位（张）不混入
+        self.assertIsNone(row["amount"])
+        self.assertEqual(row["source"], "csi-index")
+
+    def test_bad_rows_skipped_and_empty(self) -> None:
+        rows = ucah.parse_csi_index_perf({"data": [
+            {"tradeDate": "bad", "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0},
+            {"tradeDate": "20261223", "open": None, "high": 1.0, "low": 1.0, "close": 1.0},
+            {"tradeDate": "20261224", "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5},
+        ]})
+        self.assertEqual([r["date"] for r in rows], ["2026-12-24"])
+        self.assertEqual(ucah.parse_csi_index_perf({"data": []}), [])
+
+
+class ParseFredCsvTests(unittest.TestCase):
+    """FRED fredgraph.csv 解析（Q-20261225-02）：单值序列 OHLC 平铺、缺测 "." 跳过、
+    percent 制零换算（与东财快照同刻度）。"""
+
+    def test_flat_ohlc_and_dot_sentinel(self) -> None:
+        text = ("DATE,VALUE\n"
+                "2026-12-22,4.58\n"
+                "2026-12-23,.\n"       # 缺测（假日/未发布）
+                "2026-12-24,4.64\n"
+                "not-a-date,oops\n")
+        rows = ucah.parse_fred_csv(text)
+        self.assertEqual([r["date"] for r in rows], ["2026-12-22", "2026-12-24"])
+        row = rows[-1]
+        self.assertEqual((row["open"], row["high"], row["low"], row["close"]),
+                         (4.64, 4.64, 4.64, 4.64))  # 单值平铺展开
+        self.assertIsNone(row["volume"])
+        self.assertIsNone(row["amount"])
+        self.assertEqual(row["source"], "fred")
+
+    def test_header_only_and_empty_value(self) -> None:
+        self.assertEqual(ucah.parse_fred_csv("DATE,VALUE\n"), [])
+        self.assertEqual(ucah.parse_fred_csv("DATE,VALUE\n2026-12-24,\n"), [])
+
+
+class SourceChainTests(unittest.TestCase):
+    """Q-20261225-02 源链行为：非东财源失败/空→沿链降级（留痕），东财异常上抛
+    （main 计 fail），HG00Y 新浪行不 ×100、东财降级行 ×100。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "market" / "series").mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_hg00y_sina_failure_degrades_eastmoney_with_x100(self) -> None:
+        # 新浪两次全炸 → 东财兜底 → kline 行 ×100 scale（美元/磅→美分/磅）保留
+        import requests as _rq
+        exc = _rq.exceptions.ConnectionError("sina down")
+        with patch("update_cross_asset_history.requests.get",
+                   side_effect=[exc, exc,
+                                _kline_response(["2026-12-24,5.51,5.52,5.55,5.48,0,0"])]) as mock_get, \
+                patch("update_cross_asset_history.time.sleep"):
+            status = ucah.update_ticker(self.root, "HG00Y", "101.HG00Y",
+                                        backfill_days=800)
+        self.assertEqual(status, "written")
+        em_calls = [c for c in mock_get.call_args_list
+                    if "secid" in c.kwargs.get("params", {})]
+        self.assertEqual(em_calls[0].kwargs["params"]["secid"], "101.HG00Y")
+        last = json.loads((self.root / "market" / "series" / "HG00Y.jsonl")
+                          .read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(last["source"], "eastmoney-kline")
+        self.assertAlmostEqual(last["close"], 552.0)  # 5.52 ×100
+        self.assertIsNotNone(last["amount"])          # batch 指纹
+
+    def test_hg00y_sina_rows_not_scaled(self) -> None:
+        # 新浪美分/磅与序列口径一致——source 指纹过滤保证 ×100 只动 eastmoney-kline 行
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.text = ('/*<script>*/\nvar t=('
+                     '[{"date":"2026-12-23","open":"549.000","high":"553.000","low":"545.000",'
+                     '"close":"551.000","volume":"0","position":"0","s":"0.000"},'
+                     '{"date":"2026-12-24","open":"550.050","high":"554.800","low":"547.300",'
+                     '"close":"551.000","volume":"0","position":"0","s":"0.000"}]);')
+        with patch("update_cross_asset_history.requests.get", return_value=resp):
+            status = ucah.update_ticker(self.root, "HG00Y", "101.HG00Y",
+                                        backfill_days=800)
+        self.assertEqual(status, "written")
+        rows = [json.loads(x) for x in (self.root / "market" / "series" / "HG00Y.jsonl")
+                .read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["close"] for r in rows], [551.0, 551.0])  # 无 ×100
+        self.assertEqual({r["source"] for r in rows}, {"sina-global"})
+        self.assertTrue(all(r["amount"] is None for r in rows))
+
+    def test_000832_chain_csi_then_tencent_no_em_on_success(self) -> None:
+        # 中证两次全炸 → 腾讯 sh000832 接管（链尾东财不触发=预算零消耗）
+        import requests as _rq
+        exc = _rq.exceptions.ConnectionError("csi down")
+        tc_resp = MagicMock()
+        tc_resp.raise_for_status.return_value = None
+        tc_resp.json.return_value = {"code": 0, "data": {"sh000832": {"day": [
+            ["2026-12-23", "422.440", "418.900", "423.470", "417.950", "2667580"],
+        ]}}}
+        with patch("update_cross_asset_history.requests.get",
+                   side_effect=[exc, exc, tc_resp]) as mock_get:
+            status = ucah.update_ticker(self.root, "000832", "1.000832",
+                                        backfill_days=800)
+        self.assertEqual(status, "written")
+        self.assertEqual(len(mock_get.call_args_list), 3)  # csi×2 + 腾讯×1，无东财
+        last = json.loads((self.root / "market" / "series" / "000832.jsonl")
+                          .read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual((last["date"], last["close"], last["source"]),
+                         ("2026-12-23", 418.9, "tencent-kline"))
+
+    def test_tnx_fred_primary_flat_rows_no_em(self) -> None:
+        fred_resp = MagicMock()
+        fred_resp.raise_for_status.return_value = None
+        fred_resp.text = ("DATE,VALUE\n2026-12-23,4.58\n2026-12-24,4.64\n")
+        with patch("update_cross_asset_history.requests.get",
+                   return_value=fred_resp) as mock_get:
+            status = ucah.update_ticker(self.root, "^TNX", "171.US10Y",
+                                        backfill_days=800)
+        self.assertEqual(status, "written")
+        self.assertEqual(len(mock_get.call_args_list), 1)  # FRED 单请求，无东财
+        self.assertEqual(mock_get.call_args.kwargs["params"]["id"], "DGS10")
+        last = json.loads((self.root / "market" / "series" / "^TNX.jsonl")
+                          .read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual((last["date"], last["close"], last["source"]),
+                         ("2026-12-24", 4.64, "fred"))
+
+    def test_eastmoney_primary_exception_propagates_as_fail_semantics(self) -> None:
+        # 无替代源票（NQ00Y 链=("eastmoney",)）：东财炸=异常上抛（main 计 fail），
+        # 不得被链循环吞成 empty——限流夜的失败可见性依赖此语义
+        import requests as _rq
+        with patch("update_cross_asset_history.requests.get",
+                   side_effect=_rq.exceptions.ConnectionError("push2his wall")), \
+                patch("update_cross_asset_history.time.sleep"):
+            with self.assertRaises(RuntimeError):
+                ucah.update_ticker(self.root, "NQ00Y", "103.NQ00Y", backfill_days=800)
+
+    def test_new_close_sources_do_not_trigger_beg_recede(self) -> None:
+        # 六族收盘写者指纹：腾讯/中证/FRED 行与东财/Nasdaq/新浪混排都不触发回撤
+        rows = [{"date": "2024-01-02", "close": 1.0, "source": "eastmoney-kline"},
+                {"date": "2026-12-22", "close": 1.0, "source": "tencent-kline"},
+                {"date": "2026-12-23", "close": 1.0, "source": "csi-index"},
+                {"date": "2026-12-24", "close": 1.0, "source": "fred"}]
+        self.assertEqual(ucah.incremental_beg(rows, "20240601"), "20261224")
+        for tag in ("tencent-kline", "csi-index", "fred"):
+            self.assertIn(tag, ucah.KLINE_CLOSE_SOURCES)
+
+    def test_chain_table_covers_all_tickets(self) -> None:
+        # 链表完整性：每条链的源都有 symbol 表条目；尾=eastmoney 的票 secid 必在
+        for ticker, chain in ucah.HISTORY_SOURCE_CHAINS.items():
+            for source in chain:
+                table = {"nasdaq": ucah.NASDAQ_HISTORY_SYMBOLS,
+                         "sina": ucah.SINA_HISTORY_SYMBOLS,
+                         "tencent": ucah.TENCENT_HISTORY_SYMBOLS,
+                         "csi": ucah.CSI_HISTORY_INDICES,
+                         "fred": ucah.FRED_HISTORY_SERIES}.get(source)
+                if table is not None:
+                    self.assertIn(ticker, table, f"{ticker} 缺 {source} symbol 条目")
+            if chain[-1] == "eastmoney":
+                self.assertIn(ticker, ucah.CROSS_ASSET_HISTORY_SECIDS)
+
+    def test_ixic_chain_nasdaq_tencent_eastmoney(self) -> None:
+        # ^IXIC 三级链锁（12-25 晚补：nasdaq 域拒连+东财预算墙双败实案的对冲路），
+        # 防未来误删中段腾讯兜底
+        self.assertEqual(ucah.HISTORY_SOURCE_CHAINS.get("^IXIC"),
+                         ("nasdaq", "tencent", "eastmoney"))
+
+
 class CsiConvertibleIndex000832Tests(unittest.TestCase):
     """000832 中证转债接线锁（R20261216-02/Q-20261216-02③，2026-12-16）：两表同
     secid + 只走东财 kline——mootdx/TDX 的 000832 是另一只指数（12-16 实测 level
@@ -538,6 +785,11 @@ class CsiConvertibleIndex000832Tests(unittest.TestCase):
 
     def test_history_table_entry(self) -> None:
         self.assertEqual(ucah.CROSS_ASSET_HISTORY_SECIDS.get("000832"), "1.000832")
+
+    def test_history_chain_primary_is_csi(self) -> None:
+        # Q-20261225-02：主源迁中证官网（发行方权威），secid 条目降为链尾兜底
+        self.assertEqual(ucah.HISTORY_SOURCE_CHAINS.get("000832"),
+                         ("csi", "tencent", "eastmoney"))
 
     def test_realtime_table_entry_identical(self) -> None:
         import fetch_market_data as fmd

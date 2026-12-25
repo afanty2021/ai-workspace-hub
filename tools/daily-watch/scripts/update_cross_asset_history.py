@@ -14,17 +14,38 @@
 3. **日期口径**：K 线日期=标的本地交易日（美股 ET、港股 HK）。探测实证：^SOX
    push2his 2026-11-05 收盘 9011.14 与 H1 档案一致，而快照钩子的 11-06 行 9390.25
    实为 ET 11-06 收盘——两条通路对同一 ET 交易日标注一致，可安全合流。
-4. **票级历史主源**：^SOX 东财 251.SOX K 线深度受限（2026-11-09 实测仅
-   2026-07-06 起 89 行），历史主源改走 Nasdaq 官方 historical API
-   （NASDAQ_HISTORY_SYMBOLS，exchange 官方数据 548 行覆盖全窗，双锚点
-   11-05 9011.14 / 11-06 9390.25 与档案逐位一致；失败降级东财——浅历史强于无）。
-   XAUUSD=X（伦敦金）无东财 secid（119.XAU 探测无数据），历史主源走新浪全球
-   期货日线（SINA_HISTORY_SYMBOLS，与其 hf_XAU 实时快照同源族同日切口径：
-   2026-11-09 探测 11-06 行全 OHLC 与快照行逐位一致；2006 年起全史返回，
-   本地按回补窗过滤；无东财降级，主源失败按 fail 计）。
-   其余 8 票东财 klines 仍为主源（实测 548-571 行全窗；^GSPC/^DJI 2026-11-11
-   接线，100 段=东财美股指数，11-10 收盘对拍 AP/CNBC 逐位一致）。腾讯 ifzq 对
-   usSOX 只有实时 qt 档、日线 K 线为空数组，不接入。
+4. **票级历史主源（Q-20261225-02 全做，2026-12-25 用户拍板）**：起因=东财
+   push2his 端点级按请求数预算限流——每轮只放行头部 3-4 票（dict 序），12-04~09
+   全断六天、12-11 起部分墙、「明日自愈」自 12-11 起 15 天未兑现（friction-log
+   12-25 条勘正版）——按票把主源迁出东财，预算槽让给无替代源的票。各票源链
+   （HISTORY_SOURCE_CHAINS，左=主源，失败/空返回沿链右移降级）：
+   - ^SOX→Nasdaq 官方 historical API（2026-11-09 接线：东财 251.SOX 深度受限
+     仅 2026-07 起 89 行；exchange 官方 548 行全窗，双锚点 11-05 9011.14 /
+     11-06 9390.25 与档案逐位一致）
+   - ^IXIC→Nasdaq COMP（2026-12-25 接线，同 ^SOX 通路）→ 腾讯 usIXIC 中段兜底
+     （同日晚补：修复轮 nasdaq 域整段拒连〔HTTP=000 秒断〕+东财预算墙双败实案
+     的对冲路，12-24 收 25187.15 与实时 qt 逐位一致）→ 东财降级
+   - ^GSPC→腾讯 ifzq usINX、^DJI→usDJI、HSTECH→hkHSTECH（2026-12-25 接线；
+     hkHSTECH 不带日期参数返回最新 ~320 行可补深窗，usINX/usDJI 带日期参数
+     返回空数组=深度仅 1 行只够日增量〔12-25 实测〕；12-24 收盘 usINX 7430.93
+     / usDJI 50539.15 与实时 qt 逐位一致。腾讯 ifzq 对 usSOX 只有实时 qt 档、
+     日线为空数组〔2026-11-09 实测〕不接入）
+   - ^TNX→FRED DGS10（2026-12-25 接线，fredgraph.csv 零 key、T+1 官方序列；
+     H.15 收盘单值→OHLC 四字段同值平铺展开〔读方只用 close〕，percent 制与
+     东财快照同刻度零换算）
+   - 000832→中证官网 index-perf API（2026-12-25 接线，发行方官方权威零 key；
+     12-22~24 三日 OHLC 与腾讯 sh000832 逐位一致互证）→ 腾讯 sh000832 → 东财
+   - HG00Y→新浪全球期货日线 HG（2026-12-25 接线；**北京日切口径**=bar 为
+     北京日切时点盘中值非美盘结算，与现役 XAUUSD=X 同源族同约定——用户拍板
+     接受，换取「东财限流+USD/lb 快照被单位守卫拒写〔r4 X-1〕=序列无写者
+     停更」的解药；新浪美分/磅与序列口径一致无需 scale）→ 东财降级（×100
+     scale 只动 eastmoney-kline 指纹行）
+   - XAUUSD=X→新浪全球期货日线（2026-11-09 接线，无东财 secid〔119.XAU 探测
+     无数据〕，主源失败按 fail 计）
+   其余 5 票（NQ00Y/DX-Y.NYB/HG=F/CL=F/BZ=F）无低门槛替代源，东财 klines
+   仍为主源（实测 548-593 行全窗；^GSPC/^DJI 东财 2026-11-11 接线对拍 AP/CNBC
+   逐位一致，降级路径保留同一事实），晚间预算不足时靠日报快照行兜底现值
+   （Q-20261225-02 候选 b 语义保留）。
 """
 
 from __future__ import annotations
@@ -41,6 +62,7 @@ import requests
 
 from market_data_io import read_series_rows, series_file, series_lock, upsert_series_rows
 from mootdx_source import log
+from update_us_liquidity import _get_with_retry
 
 PUSH2HIS_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 EM_PUSH_HEADERS = {
@@ -68,7 +90,8 @@ CROSS_ASSET_HISTORY_SECIDS: dict[str, str] = {
     # secid 与实时表同源（东财 suggest API QuoteID），受 EastmoneySecidContractTests
     # 交集断言约束；新浪全球期货日线（GlobalFuturesService symbol=CL/OIL）实测
     # 可用但日期按北京日切（当日行为盘中值），与东财美盘交易日口径不同源，
-    # 不混入同一序列——东财限流夜按既有策略次日自愈。
+    # 不混入同一序列（Q-20261225-02 拍板对照：HG00Y 走新浪系其序列无快照写者
+    # 会停更，CL/BZ 有快照行维持现值故维持东财主源——限流夜缺口等宽窗回补）。
     "CL=F": "102.CL00Y",
     "BZ=F": "112.B00Y",
     "HSTECH": "124.HSTECH",
@@ -79,9 +102,9 @@ CROSS_ASSET_HISTORY_SECIDS: dict[str, str] = {
     "000832": "1.000832",
 }
 
-# 票级历史主源覆盖（东财深度受限的票）： Nasdaq 官方 historical API 主源、
-# 东财降级。secid 表保留 ^SOX 条目作降级路径与 --tickers 校验白名单。
-NASDAQ_HISTORY_SYMBOLS: dict[str, str] = {"^SOX": "SOX"}
+# 票级历史主源覆盖（东财深度受限/预算限流的票）：Nasdaq 官方 historical API 主源、
+# 东财降级。secid 表保留条目作降级路径与 --tickers 校验白名单。
+NASDAQ_HISTORY_SYMBOLS: dict[str, str] = {"^SOX": "SOX", "^IXIC": "COMP"}
 
 NASDAQ_HISTORICAL_URL = "https://api.nasdaq.com/api/quote/{symbol}/historical"
 NASDAQ_HEADERS = {
@@ -93,7 +116,56 @@ NASDAQ_HEADERS = {
 
 # 新浪全球期货日线（伦敦金现货同源族）：实时快照走 hf_XAU（hq.sinajs），历史走
 # GlobalFuturesService（stock2.finance.sina.cn），日期切口径实测一致。
-SINA_HISTORY_SYMBOLS: dict[str, str] = {"XAUUSD=X": "XAU"}
+# HG00Y（Q-20261225-02，2026-12-25 用户拍板）：东财限流 + USD/lb 快照被单位守卫
+# 拒写（r4 X-1）=序列无写者长期停更（12-16 起实案）——北京日切盘中值口径弱于
+# 停更，拍板接受（与 XAU 同源族同约定）。CL=F/BZ=F 不跟进此路：两者有日报快照
+# 写者维持现值，缺的只是历史深度（限流夜等宽窗即可）。
+SINA_HISTORY_SYMBOLS: dict[str, str] = {"XAUUSD=X": "XAU", "HG00Y": "HG"}
+
+# ── Q-20261225-02 全做（2026-12-25 拍板）：push2his 端点预算限流的替代源 ──
+# 腾讯 ifzq fqkline（零 key）：day 列序 [date, open, close, high, low, volume]——
+# close 在第 2 列，与东财 klines 的 `date,open,close,…` 逗号串布局不同勿混。
+# usINX/usDJI 带日期参数返回空数组=深度仅 1 行（12-25 实测），只作日增量；
+# hkHSTECH 不带日期参数返回最新 ~320 行可补深窗。
+TENCENT_HISTORY_SYMBOLS: dict[str, str] = {
+    "^GSPC": "usINX",
+    "^DJI": "usDJI",
+    "^IXIC": "usIXIC",  # ^IXIC 链中段兜底（nasdaq→tencent→eastmoney）；12-25 探针
+    # 12-24 收 25187.15 与实时 qt 逐位一致（修复轮 nasdaq 域拒连实案的对冲路）
+    "HSTECH": "hkHSTECH",
+    "000832": "sh000832",  # 000832 链中段兜底（csi→tencent→eastmoney）
+}
+TENCENT_KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+TENCENT_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+}
+# 中证官网 index-perf（发行方官方权威，零 key）：000832 主源。tradingVol 单位
+# （张）与东财/腾讯 volume（手）不同源不混入——volume/amount 置 None（XAU 同语义）。
+CSI_HISTORY_INDICES: dict[str, str] = {"000832": "000832"}
+CSI_INDEX_PERF_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
+# FRED fredgraph.csv（零 key，T+1）：^TNX 主源 DGS10（H.15 日收盘，percent 制与
+# 东财快照同刻度）。复用 update_us_liquidity._get_with_retry（fd1759d HTTP 层
+# 重试韧性，本机→fred 边缘间歇拒连同族防线，勿再造）。
+FRED_HISTORY_SERIES: dict[str, str] = {"^TNX": "DGS10"}
+FRED_GRAPH_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+
+# 各票主源链（左=主源，失败/空返回沿右移降级；尾=eastmoney 的票其 secid 必在
+# CROSS_ASSET_HISTORY_SECIDS）。Q-20261225-02 全做 2026-12-25 用户拍板。
+HISTORY_SOURCE_CHAINS: dict[str, tuple[str, ...]] = {
+    "^IXIC": ("nasdaq", "tencent", "eastmoney"),
+    "^GSPC": ("tencent", "eastmoney"),
+    "^DJI": ("tencent", "eastmoney"),
+    "^SOX": ("nasdaq", "eastmoney"),
+    "^TNX": ("fred", "eastmoney"),
+    "HSTECH": ("tencent", "eastmoney"),
+    "000832": ("csi", "tencent", "eastmoney"),
+    "HG00Y": ("sina", "eastmoney"),
+    "XAUUSD=X": ("sina",),
+}
+# 源名→留痕显示名（降级 Warning 用，nasdaq 沿用 2026-11-09 既有文案字样）
+SOURCE_DISPLAY: dict[str, str] = {"nasdaq": "Nasdaq", "sina": "新浪", "tencent": "腾讯",
+                                  "csi": "中证", "fred": "FRED", "eastmoney": "东财"}
 
 # 东财 push2his kline 与 push2 快照同票不同单位（2026-11-18 HG00Y 序列断裂案
 # 修根，friction 同日条）：101.HG00Y 的 kline 返回美元/磅（5.97），push2 快照/
@@ -102,10 +174,12 @@ SINA_HISTORY_SYMBOLS: dict[str, str] = {"XAUUSD=X": "XAU"}
 # 无 scale；写入侧另有 market_data_io.filter_unit_break_rows 兜底断点守卫。
 EASTMONEY_KLINE_PRICE_SCALE: dict[str, float] = {"HG00Y": 100.0}
 
-# 收盘口径写者指纹（本脚本三族：东财 kline / Nasdaq historical / 新浪全球期货日线）。
+# 收盘口径写者指纹（本脚本六族：东财 kline / Nasdaq historical / 新浪全球期货
+# 日线 / 腾讯 ifzq / 中证官网 / FRED 单值）。
 # 尾部出现任何其他 source（sina/eastmoney/tencent 快照行、source 缺失——补集语义，
 # 未来新实时源自动纳入）= 快照钩子的盘中值还占着收盘位待愈合。
-KLINE_CLOSE_SOURCES = frozenset({"eastmoney-kline", "nasdaq-historical", "sina-global"})
+KLINE_CLOSE_SOURCES = frozenset({"eastmoney-kline", "nasdaq-historical", "sina-global",
+                                 "tencent-kline", "csi-index", "fred"})
 # 回看行数上限必须 ≤ upsert_series_rows 的 repair_window（30）：越窗即历史行，
 # batch 档默认拒绝覆盖，回拉也白拉（更早的存量走显式 --force 迁移）。
 HEAL_LOOKBACK_ROWS = 15
@@ -295,16 +369,165 @@ def fetch_sina_global_history_rows(symbol: str, from_iso: str, to_iso: str) -> l
     raise RuntimeError(f"sina global history 请求失败（含 1 次重试）: {last_exc}")
 
 
+def parse_tencent_kline(payload: dict[str, Any], code: str) -> list[dict[str, Any]]:
+    """ifzq fqkline 响应 data[code].day 数组 → series 行（升序输出）。
+
+    列序 [date, open, close, high, low, volume]（腾讯布局，close 在第 2 列，
+    与东财 klines 逗号串的 open/close 位次不同勿混）。amount=None（无官方成交
+    额）；source="tencent-kline"（写者指纹）。坏行跳过（同 parse_klines 语义）；
+    指数 volume 缺测（"" / "--"）→ None。"""
+    table = ((payload.get("data") or {}).get(code) or {})
+    rows: list[dict[str, Any]] = []
+    for item in table.get("day") or []:
+        try:
+            volume_raw = str(item[5]).strip()
+            rows.append({
+                "date": str(item[0]),
+                "open": float(item[1]),
+                "close": float(item[2]),
+                "high": float(item[3]),
+                "low": float(item[4]),
+                "volume": float(volume_raw) if volume_raw not in ("", "--", "None") else None,
+                "amount": None,
+                "source": "tencent-kline",
+            })
+        except (IndexError, ValueError, TypeError):
+            continue
+    rows.sort(key=lambda r: r["date"])
+    return rows
+
+
+def fetch_tencent_kline_rows(code: str, from_iso: str, to_iso: str) -> list[dict[str, Any]]:
+    """腾讯 ifzq 日 K。param 六字段 `code,day,start,end,count,fq`——不带日期统一
+    `,,,{count}`（usINX/usDJI 带日期参数返回空数组 12-25 实测；hkHSTECH 不带
+    返回最新 ~320 行）——全量返回、本地按回补窗过滤（与新浪同模式）。
+    【12-25 修复轮实案】param 误写 7 字段（day,,,,320）时 API 静默返回空 day
+    数组不报错——字段数=格式契约，测试侧锁死。1 次重试（同族惯例）。"""
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            resp = requests.get(TENCENT_KLINE_URL,
+                                params={"param": f"{code},day,,,320,qfq"},
+                                headers=TENCENT_HEADERS, timeout=15)
+            resp.raise_for_status()
+            rows = parse_tencent_kline(resp.json(), code)
+            return [r for r in rows if from_iso <= r["date"] <= to_iso]
+        except (requests.RequestException, ValueError) as exc:
+            last_exc = exc
+            time.sleep(5.0)
+    raise RuntimeError(f"tencent kline 请求失败（含 1 次重试）: {last_exc}")
+
+
+def parse_csi_index_perf(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """中证官网 index-perf data[] → series 行（升序输出）。
+
+    tradeDate YYYYMMDD→ISO；OHLC 原生 float；tradingVol 单位（张）与东财/腾讯
+    volume（手）不同源不混入 → volume/amount 置 None；source="csi-index"（写者
+    指纹）。坏行跳过（同 parse_klines 语义）。"""
+    rows: list[dict[str, Any]] = []
+    for item in payload.get("data") or []:
+        try:
+            day = str(item["tradeDate"])
+            if len(day) != 8 or not day.isdigit():
+                raise ValueError(f"tradeDate 非八位数字: {day!r}")
+            rows.append({
+                "date": f"{day[:4]}-{day[4:6]}-{day[6:]}",
+                "open": float(item["open"]),
+                "close": float(item["close"]),
+                "high": float(item["high"]),
+                "low": float(item["low"]),
+                "volume": None,
+                "amount": None,
+                "source": "csi-index",
+            })
+        except (KeyError, ValueError, TypeError):
+            continue
+    rows.sort(key=lambda r: r["date"])
+    return rows
+
+
+def fetch_csi_index_rows(index_code: str, from_iso: str, to_iso: str) -> list[dict[str, Any]]:
+    """中证官网指数表现（发行方官方权威，零 key）。1 次重试（同族惯例）。"""
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            resp = requests.get(CSI_INDEX_PERF_URL,
+                                params={"indexCode": index_code,
+                                        "startDate": from_iso.replace("-", ""),
+                                        "endDate": to_iso.replace("-", "")},
+                                headers={**TENCENT_HEADERS,
+                                         "Referer": "https://www.csindex.com.cn/"},
+                                timeout=15)
+            resp.raise_for_status()
+            rows = parse_csi_index_perf(resp.json())
+            return [r for r in rows if from_iso <= r["date"] <= to_iso]
+        except (requests.RequestException, ValueError) as exc:
+            last_exc = exc
+            time.sleep(5.0)
+    raise RuntimeError(f"csi index-perf 请求失败（含 1 次重试）: {last_exc}")
+
+
+def parse_fred_csv(text: str) -> list[dict[str, Any]]:
+    """fredgraph.csv（`DATE,VALUE` 表头，缺测 "."）→ series 行（升序输出）。
+
+    H.15 日收盘单值序列：OHLC 四字段同值平铺展开（读方只用 close；与东财快照
+    percent 制同刻度零换算）。volume/amount 置 None；source="fred"（写者指纹）。
+    坏行/缺测行跳过（同 parse_klines 语义）。"""
+    rows: list[dict[str, Any]] = []
+    for line in text.splitlines()[1:]:  # 首行=表头
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 2 or len(parts[0]) != 10 or parts[0][4] != "-":
+            continue
+        if parts[1] in ("", ".", "None"):
+            continue  # 缺测（假日/未发布 T+1 滞后窗）
+        try:
+            value = float(parts[1])
+        except ValueError:
+            continue
+        rows.append({"date": parts[0], "open": value, "close": value,
+                     "high": value, "low": value, "volume": None,
+                     "amount": None, "source": "fred"})
+    rows.sort(key=lambda r: r["date"])
+    return rows
+
+
+def fetch_fred_series_rows(series_id: str, from_iso: str, to_iso: str) -> list[dict[str, Any]]:
+    """FRED fredgraph.csv 零 key 端点。复用 update_us_liquidity._get_with_retry
+    （fd1759d HTTP 层重试韧性：403/429/5xx 退避 + 超时重试）。"""
+    resp = _get_with_retry(FRED_GRAPH_CSV_URL,
+                           {"id": series_id, "cosd": from_iso, "coed": to_iso})
+    rows = parse_fred_csv(resp.text)
+    return [r for r in rows if from_iso <= r["date"] <= to_iso]
+
+
+def _fetch_chain_source(source: str, ticker: str, beg_iso: str, end_iso: str) -> list[dict[str, Any]]:
+    """按源名分发取数（HISTORY_SOURCE_CHAINS 的取数半边；eastmoney 用 beg 紧凑
+    格式，其余 ISO）。未知源名=编程错误，直接 KeyError 暴露。"""
+    if source == "nasdaq":
+        return fetch_nasdaq_history_rows(NASDAQ_HISTORY_SYMBOLS[ticker], beg_iso, end_iso)
+    if source == "sina":
+        return fetch_sina_global_history_rows(SINA_HISTORY_SYMBOLS[ticker], beg_iso, end_iso)
+    if source == "tencent":
+        return fetch_tencent_kline_rows(TENCENT_HISTORY_SYMBOLS[ticker], beg_iso, end_iso)
+    if source == "csi":
+        return fetch_csi_index_rows(CSI_HISTORY_INDICES[ticker], beg_iso, end_iso)
+    if source == "fred":
+        return fetch_fred_series_rows(FRED_HISTORY_SERIES[ticker], beg_iso, end_iso)
+    if source == "eastmoney":
+        return fetch_kline_rows(CROSS_ASSET_HISTORY_SECIDS[ticker], beg_iso.replace("-", ""))
+    raise ValueError(f"未知历史源: {source!r}")
+
+
 def update_ticker(data_root: Path, ticker: str, secid: str, *,
                   backfill_days: int = 800, force: bool = False,
-                  history_source: str = "eastmoney",
                   sink: list[tuple[Path, str]] | None = None,
                  sources_used: set[str] | None = None) -> str:
     """三态 'written' / 'empty' / 'fail'（无锁分支：钩子 16:30 前不与批量同跑，
-    锁冲突按 fail 语义计，次日自愈）。sink 非空时收集 (series 路径, upsert 后
-    尾行日期)——运行账本 data-close 的行锚定三元组（batch_ledger 接线）。
-    sources_used 非空时同步收集写入行内 source 指纹（nasdaq 主源降级东财时
-    记的是实际写入的源，而非分发意图，max 评审 M-3）。"""
+    锁冲突按 fail 语义计，次日自愈）。主源按 HISTORY_SOURCE_CHAINS[ticker] 链
+    取数：非东财源失败/空返回沿链降级（留痕），东财源异常上抛（main 计 fail）。
+    sink 非空时收集 (series 路径, upsert 后尾行日期)——运行账本 data-close 的行
+    锚定三元组（batch_ledger 接线）。sources_used 非空时同步收集写入行内 source
+    指纹（降级时记的是实际写入的源，而非分发意图，max 评审 M-3）。"""
     path = series_file(data_root, ticker)
     try:
         rows = read_series_rows(path)
@@ -319,37 +542,39 @@ def update_ticker(data_root: Path, ticker: str, secid: str, *,
         beg = incremental_beg(rows, window_start)
     else:
         beg = window_start  # 全量 / force：整个回补窗口
+    beg_iso = f"{beg[:4]}-{beg[4:6]}-{beg[6:]}"
+    end_iso = date.today().isoformat()
+    chain = HISTORY_SOURCE_CHAINS.get(ticker, ("eastmoney",))
     fetched: list[dict[str, Any]] = []
-    if history_source == "nasdaq" and ticker in NASDAQ_HISTORY_SYMBOLS:
-        try:
-            fetched = fetch_nasdaq_history_rows(
-                NASDAQ_HISTORY_SYMBOLS[ticker],
-                f"{beg[:4]}-{beg[4:6]}-{beg[6:]}",  # YYYYMMDD → ISO
-                date.today().isoformat(),
-            )
-            if not fetched:
-                # 200 + data:null（典型反爬形态）不算异常但等于主源失效——
-                # 留痕再降级，否则 ^SOX 会悄悄退化回东财 89 行浅历史而无人察觉
-                log(f"Warning: {ticker} Nasdaq 历史返回空（疑似反爬 data:null），降级东财 klines")
-        except RuntimeError as exc:
-            log(f"Warning: {ticker} Nasdaq 历史失败，降级东财 klines: {exc}")
-            fetched = []
-    elif history_source == "sina" and ticker in SINA_HISTORY_SYMBOLS:
-        try:
-            fetched = fetch_sina_global_history_rows(
-                SINA_HISTORY_SYMBOLS[ticker],
-                f"{beg[:4]}-{beg[4:6]}-{beg[6:]}",  # YYYYMMDD → ISO
-                date.today().isoformat(),
-            )
-        except RuntimeError as exc:
-            log(f"Warning: {ticker} 新浪历史失败: {exc}")
-            fetched = []
+    for source in chain:
+        errored = False
+        if source == "eastmoney":
+            # 东财=链尾兜底：异常上抛（如 push2his RemoteDisconnected）由 main
+            # 捕获计 fail——沿用「东财炸=fail」既有语义，不吞成 empty
+            fetched = _fetch_chain_source(source, ticker, beg_iso, end_iso)
+        else:
+            try:
+                fetched = _fetch_chain_source(source, ticker, beg_iso, end_iso)
+            except RuntimeError as exc:
+                log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史失败: {exc}")
+                fetched = []
+                errored = True
+        if fetched:
+            break
+        if source != "eastmoney":
+            # 200+空返回（nasdaq data:null 反爬形态、腾讯 usINX 带日期空数组等）
+            # 不算异常但等于该源失效——留痕再降级，防悄悄退化无人察觉
+            nxt = chain[chain.index(source) + 1] if source != chain[-1] else None
+            if nxt:
+                log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史返回空"
+                    f"（疑似反爬/无该窗数据），降级 {SOURCE_DISPLAY[nxt]}")
+            elif not errored:
+                log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史返回空且无后续降级源，"
+                    "本次未回补")
     if not fetched:
-        if not secid:  # 新浪族票无东财降级（XAUUSD=X 无 secid）——失败如实计 fail
+        if not secid:  # 链尾非东财的票（XAUUSD=X 无 secid）——失败如实计 fail
             log(f"Warning: {ticker} 主源失败且无东财降级 secid，本次未回补")
             return "fail"
-        fetched = fetch_kline_rows(secid, beg)
-    if not fetched:
         return "empty"
     apply_kline_price_scale(ticker, fetched)
     with series_lock(data_root, path.name) as acquired:
@@ -366,12 +591,12 @@ def update_ticker(data_root: Path, ticker: str, secid: str, *,
                 sink.append((path, rows_now[-1]["date"]))
                 if sources_used is not None and rows_now[-1].get("source"):
                     sources_used.add(rows_now[-1]["source"])
-    log(f"{ticker}: 拉取 {len(fetched)} 行（beg={beg}，source={history_source}），合并变更 {changed} 行")
+    log(f"{ticker}: 拉取 {len(fetched)} 行（beg={beg}，chain={'→'.join(chain)}），合并变更 {changed} 行")
     return "written"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="跨资产票历史日线回补（东财 push2his 主源 + Nasdaq/新浪票级覆盖，Q-20261109-04）")
+    parser = argparse.ArgumentParser(description="跨资产票历史日线回补（票级源链主源 + 东财兜底，Q-20261109-04 / Q-20261225-02）")
     parser.add_argument("--backfill", type=int, default=800,
                         help="回补窗口天数（默认 800≈3.3 年；首次全量与 --force 都按此窗口）")
     parser.add_argument("--tickers", help=f"逗号分隔子集，只接受 "
@@ -404,16 +629,10 @@ def main(argv: list[str] | None = None) -> int:
     stats = {"ok": 0, "skip": 0, "fail": 0}
     for idx, ticker in enumerate(tickers):
         secid = CROSS_ASSET_HISTORY_SECIDS.get(ticker, "")
-        if ticker in NASDAQ_HISTORY_SYMBOLS:
-            source = "nasdaq"
-        elif ticker in SINA_HISTORY_SYMBOLS:
-            source = "sina"
-        else:
-            source = "eastmoney"
         try:
             outcome = update_ticker(data_root, ticker, secid,
                                     backfill_days=args.backfill, force=args.force,
-                                    history_source=source, sink=written,
+                                    sink=written,
                                     sources_used=used)
         except Exception as exc:  # noqa: BLE001 — 单票失败不中断
             outcome = "fail"
