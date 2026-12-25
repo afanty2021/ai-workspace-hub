@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>ai.workspace-hub.premarket-report</string>
+    <key>Comment</key>
+    <string>每交易日 08:35 盘前日报（LLM 档，zcode 无头 -p）——launchd 迁移第二层（2026-12-24 用户暂停 app automation-c2895bd5 后切换），Weekday 1-5=周一至周五；prompt=tools/cron/prompts/premarket-0835.txt（自 DB 原样提取）</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/run_zcode_prompt.sh</string>
+        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/prompts/premarket-0835.txt</string>
+        <string>premarket-0835</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict>
+            <key>Weekday</key><integer>1</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+        </dict>
+        <dict>
+            <key>Weekday</key><integer>2</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+        </dict>
+        <dict>
+            <key>Weekday</key><integer>3</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+        </dict>
+        <dict>
+            <key>Weekday</key><integer>4</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+        </dict>
+        <dict>
+            <key>Weekday</key><integer>5</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+        </dict>
+    </array>
+    <key>StandardOutPath</key>
+    <string>/Users/berton/Library/Logs/ai-workspace-hub/launchd-premarket-report.out</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/berton/Library/Logs/ai-workspace-hub/launchd-premarket-report.err</string>
+</dict>
+</plist>

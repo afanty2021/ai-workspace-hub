@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>ai.workspace-hub.us-liquidity-slot</string>
+    <key>Comment</key>
+    <string>每日 18:25 美元流动性+美股定价序列（ON RRP/HY OAS/达摩达兰 ERP/TIP 金丝雀）——18:25 独立档 launchd 迁移试点（2026-12-24），与 app automation-2b56f6a0 并行双跑无害（脚本幂等）</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/us_liquidity_slot.sh</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>18</integer>
+        <key>Minute</key>
+        <integer>25</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/Users/berton/Library/Logs/ai-workspace-hub/launchd-us-liquidity-slot.out</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/berton/Library/Logs/ai-workspace-hub/launchd-us-liquidity-slot.err</string>
+</dict>
+</plist>

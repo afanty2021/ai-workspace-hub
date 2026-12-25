@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>ai.workspace-hub.qlib-download</string>
+    <key>Comment</key>
+    <string>qlib A 股行情下载 21:00 主 / 23:00 失败重试——launchd 迁移试点（2026-12-24），与 app automation-59bdf7a0 并行双跑无害（脚本内置实例锁+幂等）</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/qlib_download.sh</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict>
+            <key>Hour</key>
+            <integer>21</integer>
+            <key>Minute</key>
+            <integer>0</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>23</integer>
+            <key>Minute</key>
+            <integer>0</integer>
+        </dict>
+    </array>
+    <key>StandardOutPath</key>
+    <string>/Users/berton/Library/Logs/ai-workspace-hub/launchd-qlib-download.out</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/berton/Library/Logs/ai-workspace-hub/launchd-qlib-download.err</string>
+</dict>
+</plist>

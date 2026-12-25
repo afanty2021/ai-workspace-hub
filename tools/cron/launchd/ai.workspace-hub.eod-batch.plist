@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>ai.workspace-hub.eod-batch</string>
+    <key>Comment</key>
+    <string>每日 18:10 盘后数据批量+弱票扫描+收盘日报+飞书推送+价值回归（LLM 档，zcode 无头 -p 七环节串行）——launchd 迁移补档（2026-12-25；app automation-1e7fca91 已于 12-24 18:31 随三档同批暂停，本档为唯一派发者）；prompt=tools/cron/prompts/close-of-day-1810.txt（自 DB 原样提取）</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/run_zcode_prompt.sh</string>
+        <string>/Users/berton/Github/Invest/ai-workspace-hub/tools/cron/prompts/close-of-day-1810.txt</string>
+        <string>close-of-day-1810</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>18</integer>
+        <key>Minute</key>
+        <integer>10</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/Users/berton/Library/Logs/ai-workspace-hub/launchd-eod-batch.out</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/berton/Library/Logs/ai-workspace-hub/launchd-eod-batch.err</string>
+</dict>
+</plist>

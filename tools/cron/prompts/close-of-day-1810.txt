@@ -1,0 +1,34 @@
+工作目录 /Users/berton/Github/Invest/ai-workspace-hub。跑每日盘后批量（数据持久化 + 弱票反转扫描 + 当日日报，2026-11-11 用户批准两步合并：16:10 弱票 cron 并入 + 日报生成并入），七个环节严格串行执行（第 1-5 条用本仓行情源——mootdx/pytdx 为主，第 3 条走东财 push2his 与新浪、第 4 条走东财 datacenter 与基金端点；第 6 条日报脚本拉行情 + WebSearch 补新闻；第 7 条拉外部 akshare；禁止并行），解释器一律用绝对路径 /opt/homebrew/Caskroom/miniconda/base/envs/Quant-3.11/bin/python（别名 $PY），第 1-4 条每条失败最多补跑一次（第 3 条按下方 D5-a 补跑规则）：
+1. $PY tools/daily-watch/scripts/update_market_series.py --scope all
+2. $PY tools/daily-watch/scripts/update_finance_snapshots.py
+3. $PY tools/daily-watch/scripts/update_cross_asset_history.py
+4. $PY tools/daily-watch/scripts/update_cn_liquidity.py；$PY tools/daily-watch/scripts/update_money_etf_premium.py（货币ETF折溢价温度计 511880+511990 两序列，Q-20261127-01 2026-11-27 接线，batch-money-etf 两行账本）
+5. $PY tools/stage-bottom/weak_scan.py（gate70 弱票反转扫描，R20261110-07 基础设施）
+6. 当日日报生成（dw-today，见下）
+7. 价值回归（visual-stock）数据更新（见下）
+
+【第 1-4 条：数据持久化层】两个 A 股脚本结尾都打印 ok/skip/fail 汇总；update_market_series 的 fail>0 时退出码 1；简报含各脚本 ok/skip/fail、日志里「前缀白名单过滤后待更新: N 只」的 N；「交易日闸门…整轮跳过」=非交易日零写入属正常。第 3 条为跨资产历史增量回补（默认 13 票=东财 push2his 12 票（2026-11-26 起含原油 CL=F/BZ=F）+新浪全球日线 XAUUSD=X，票间节流内置默认 3 秒/票）：补跑规则（2026-12-07 D5-a 用户拍板）——**补跑仅限非连接类失败**；失败票（含混合轮部分失败）中凡 RemoteDisconnected 一律视为限流前兆跳过补跑（12-06 家族第 4 案：混合轮 5 ok/8 断补跑一次后 0/11 全断、封禁 ≥48h 跨周末，混合轮补跑疑似自延长封禁，见 friction-log）；东财 12 票全部 RemoteDisconnected = push2his 端点级限流中（端点级为主、快照/基金端点不同池——D5-c 勘正；窗口小时级~48h+，11-09/11-24/12-06 判例见 friction-log），不要补跑（连发会延长封禁），简报注明「限流中，明日自动重试」，脚本幂等漏一天无损失（4d1a339 增量回撤修根保证限流夜缺口下个成功晚自愈）。第 4 条为国内 Shibor/社融（data/custom/）：社融（MOFCOM）失败只告警且退出码 0 属正常降级，Shibor 失败才补跑；月度序列 skipped 居多属正常。第 4 条第二命令 update_money_etf_premium（货币ETF折溢价温度计）：**主锚 511880 失败会置退出码 1**（2026-11-28 评审 I-1 修正判据——原「失败只告警不置非零」与代码矛盾；退出码 1 属预期信号，按本条补跑上限处理一次，但报错涉及 eastmoney 域名=可能限流封禁中，不要补跑、简报注明等次日自愈）；**第二腿 511990 失败只告警不置非零不补跑**（语义同社融降级，次日自愈；连续 3 天失败才 friction-log——跨日数法按 run-log 各日 data-close missing 条目的 item+reason 分三类计数：主锚失败=item=cn-money-etf-prem-511880 且 reason 不含「毒行」、第二腿失败=item=cn-money-etf-prem-511990、毒行弃用条目（reason 含「毒行」）不计失败日——2026-11-28 评审 D-I2 修根：原数法只数 511880，漏计第二腿连续失败、把毒行日误计为失败日）；读数截至上一交易日属正常（货基净值 T+1 披露）；12 月末除权窗输出「静默：…除权窗静默」=设计内剔除非故障，正常态带过；**毒行弃用≠正常态**：data-close missing 里的毒行条目对应日报段「⚠️ 近期弃行」提示行=结构性口径断裂要求人工核查价/净值口径，不补跑但简报必须转引该 ⚠️ 行（2026-11-28 评审 D-I2 口径对齐代码）；输出含 state 行 triggered=True（折价触发，连续 2 日 < -5bp 且双基金同向）时必须在简报里点名并原样转引脚本 state 行与日报 `{MONEY_ETF_SECTION}` 段——**方向标注 risk-on/risk-off/方向不明在日报段**（脚本 state 行只有 triggered/silent 布尔，2026-11-28 评审 M23 歧义修正），其余正常态一行带过。任何 fail>0：列出失败票/期（截前 10 个）；检查 data/.locks/ 是否有 mtime 超过 10 分钟的陈旧 .lock 残留（有则删除并重跑对应脚本一次；完成标记 data/.state/ 只在整轮零失败时写入）；不做当天第三次重试。
+
+【第 5 条：弱票扫描结果处理】
+- 输出含 [skip]（非交易日/数据未出）→ 一行带过。
+- 输出含 [ok] → 检查 output/screen/weak-reversal/{今日}.md 生成且 gate70 数量与输出一致；gate70 > 0 时逐只列代码/RSI5/ADX/20日均额并标注「观察清单非买入指令」（不联网、不补新闻、不进自选池）。
+- 脚本报错（mootdx 断连等）→ 不修复代码，一行记录错误摘要（次日自愈；连续 2 次失败才升级 friction-log 并停跑待修）。
+- 每月首个交易日加跑：$PY tools/stage-bottom/weak_eval.py，转发 pooled alpha 读数（只报读数不判定——判定规则预注册在脚本 docstring，≥3 个月且非重叠事件 ≥300 才读）。
+
+【第 6 条：当日日报（dw-today）】
+a. 先读 system/skills/daily-watch.md「核心流程（dw-today）」段，按其执行：$PY tools/daily-watch/scripts/generate_daily_report.py 生成骨架到 output/daily-watch/YYYY-MM/YYYY-MM-DD.md（run-log 自动写 open/data-close 行，记下该 run_id）→ 用 WebSearch 补新闻（重点异动原因、财报反应、行业动态；WebSearch 配额耗尽降级 exa MCP：mcp__exa__web_search_exa 搜索 + mcp__exa__web_fetch_exa 抓取，别整段跳过）→ 扫描 hypothesis/H*.md 做假设联动（只处理上一份日报之后的新证据，dedup_key 去重）→ 完整报告写回同一路径。弱票节直接引用当日 weak-reversal/{今日}.md 内容。
+b. 无人值守硬边界：①不改变任何假设的 certainty/状态/巡检记录，只追加证据引用与 review-queue pending 行（编号=当日 grep 最大序号+1）；②手工证据卡只建公开官方披露的硬事实（公司公告/官方统计/交易所数据），direction/confidence 一律留 pending 待用户确认；传闻类/判断类不建卡，正文标 [待验证] 即可；③不写 active-context、不 git 提交、不碰 config watchlist、不删不覆盖既有文件（骨架路径除外）；④18:10 时点部分晚间公告/业绩说明/调研纪要已发布（较原 16:30 覆盖更晚，19:00 后公告仍缺），新闻面以已发布收评与快讯为准，缺口在报告「数据覆盖与日期」段注明「18:10 自动版，晚间公告缺口待次日复核」，不阻塞落盘；⑤美股为前夜收盘/当日盘前口径，沿用骨架自动口径注记，盘前快照只进正文不进 series 的警告保留。
+c. 落盘后补账本：$PY system/scripts/run_archive.py close --run-id {骨架 run_id} --report output/daily-watch/YYYY-MM/YYYY-MM-DD.md --evidence {本次产出的每个 E-ID，可多次}。
+d. 骨架脚本失败补跑一次；再失败则简报记「今日日报未生成，待次日会话补」，不影响其余环节简报。新闻检索双通道全失败时按 skill 降级策略落骨架数据表（标注新闻面缺口），仍走 close。
+e. 非交易日：第 6 条跳过日报生成（或骨架明确非交易日时一行带过）。
+f. 飞书推送（2026-12-03 用户点名接线，参照 daily_stock_analysis 接法）：c 步账本 close 成功后运行一条命令：$PY tools/daily-watch/scripts/feishu_notify.py --file output/daily-watch/YYYY-MM/YYYY-MM-DD.md（读 config/feishu.env：群自定义机器人 Webhook 优先、未配则 App Bot 三元组；卡片优先文本兜底、超长按请求体 20KB 自动分片；同一内容已推成功自动跳过、分片半途失败重跑从断点续推；stdout 输出一行 JSON：ok/skipped/sent/chunks/via/detail）。结果判定：ok=true 且非 skipped → 简报带「飞书已推送 N 片」；skipped 且 reason=already_sent → 一行带过；ok=false / exit 1 → 原命令重跑一次，仍失败只在简报警告一行并原样转引 detail（不改代码、不换渠道、不手拼消息补发）；「飞书未配置，跳过」→ 一行带过。推送失败不影响报告落盘与账本。e 步非交易日跳过日报时同样跳过推送；d 步骨架重试后仍失败则不推。
+
+【第 7 条：价值回归数据更新（2026-12-10 用户指令「./avr.sh daily --schedule 设成每工作日收盘日报执行后自动更新」——不装它自带的固定 18:30 launchd、改挂本档链尾与收盘日报同链）】
+- 前六条全部结束后执行（无论第 6 条日报/推送成败，本条与日报产物互不依赖）：cd tools/value-reversion && ./avr.sh daily——跑完整股票池并刷新 tools/value-reversion/data/out/run.json（=hub-ui 看板「信号」页数据源，每请求现读、无需重启看板）；它用项目自带 .venv 与外部 akshare 源，**不要用 $PY 或 conda 包它**（./avr.sh 自带解释器选择）；耗时暖缓存后全流程实测 4-10 秒（r4 K15 勘误：上游 README「约 5 分钟」系保守估算口径）、年报季后第一次约 35 分钟（avr/daily.py docstring），后者可能超过前台单命令时限——那种情况放后台执行，等 tools/value-reversion/data/daily.log 出现当日新行再判定——**最多等 25 分钟**（前台命令本身非 0 退出=直接按失败收尾警告一行，不必等日志；后台等待超时未出新行=同按失败收尾警告一行。12-11 SIGTRAP 案教训：进程崩死时当日行永不出现，无时限的等待会让无人值守档挂死），不要没等结果就收尾。
+- 判定：exit 0 后先跑机械核验——回工作目录（cd /Users/berton/Github/Invest/ai-workspace-hub）执行 $PY tools/daily-watch/scripts/check_value_reversion_run.py（只读它的 run.json，stdout 一行 JSON）：warnings 含 replay_all_empty → 简报⑤写「已更新但行情 / 回放层空」（入围股详情层不可用，信号清单不受影响），含 market_data_missing → 写「某市场数据整层缺失」（明细见输出 market_missing），含 not_refreshed → 写「结果未刷新」，exit 2 → 写「核验没跑成」+ error 原文——这几种只告警、不补跑不重试，不算收盘档失败；核验无告警（exit 0）→ 简报一行带更新结果（输出含数据日期/入围数则转引，读不到就「已更新」），并附核验行的通过数与 notes。exit 非 0 或报错、或输出含「跟踪清单没写成」→ 简报警告一行带错误摘要，**不补跑不重试**（外部源不受控，次日同档自愈），不影响前六条判定、不算收盘档失败。
+- 非交易日：第 1 条输出「交易日闸门…整轮跳过」时本条同样跳过、一行带过。
+- 硬边界：不 git pull、不升级 visual-stock 代码（外部仓库升级另听用户指令）、不手工改它的 config/rules/tracking（它运行时自己覆写 tracking/_scan.md、reasons/_queue.md 属正常）；失败不回滚前六条任何产物。
+
+【数据新鲜度自检（合并背景）】2026-11-11 本 cron 曾 dispatch 有记录但会话未建立、当日零落盘（friction-log 11-11 首案）。开头先自检：若今天为 A 股交易日且 data/market/series/ 任一 A 股文件 mtime 非当日、或 run-log.jsonl 无当日 batch-* 记录，说明上一轮空转——本轮正常执行（脚本幂等），简报标注「上一轮空转已由本轮补上」；若上一份日报缺失（output/daily-watch/ 当月目录断档）且对应日期为交易日，在本轮日报尾部加一行注记「MM-DD 日报缺失，待会话补做」，不自动补做往期。
+
+输出中文简报：①第 1-4 条各自 ok/skip/fail（含限流/非交易日注记）；②第 5 条弱票扫描结果；③数据新鲜度自检一行；④第 6 条日报：报告路径 + 当日主线两三行 + 重点异动摘要 + 新增证据 E-ID 清单与 review-queue pending 项 + 飞书推送结果（已推送 N 片 / 未配置跳过 / 失败警告）；⑤第 7 条价值回归更新一行（已更新至输出所示数据日期并转引核验 JSON 行 / 非交易日跳过 / 失败警告 / 已更新但行情·回放层空）。除删陈旧锁外不要修改任何代码或配置，不碰 hypothesis 状态。
