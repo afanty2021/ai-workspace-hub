@@ -18,7 +18,8 @@
    push2his 端点级按请求数预算限流——每轮只放行头部 3-4 票（dict 序），12-04~09
    全断六天、12-11 起部分墙、「明日自愈」自 12-11 起 15 天未兑现（friction-log
    12-25 条勘正版）——按票把主源迁出东财，预算槽让给无替代源的票。各票源链
-   （HISTORY_SOURCE_CHAINS，左=主源，失败/空返回沿链右移降级）：
+   （HISTORY_SOURCE_CHAINS，左=主源，失败/空返回/浅返回〔非空但首行晚于窗起，
+   r7 I3〕沿链右移降级）：
    - ^SOX→Nasdaq 官方 historical API（2026-11-09 接线：东财 251.SOX 深度受限
      仅 2026-07 起 89 行；exchange 官方 548 行全窗，双锚点 11-05 9011.14 /
      11-06 9390.25 与档案逐位一致）
@@ -478,12 +479,10 @@ def parse_fred_csv(text: str) -> list[dict[str, Any]]:
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 2 or len(parts[0]) != 10 or parts[0][4] != "-":
             continue
-        if parts[1] in ("", ".", "None"):
-            continue  # 缺测（假日/未发布 T+1 滞后窗）
         try:
             value = float(parts[1])
         except ValueError:
-            continue
+            continue  # 缺测 "." / 空值 / 垃圾值同走此分支（r7 Minor 4：显式哨兵已删，float 兜底等价）
         rows.append({"date": parts[0], "open": value, "close": value,
                      "high": value, "low": value, "volume": None,
                      "amount": None, "source": "fred"})
@@ -493,9 +492,17 @@ def parse_fred_csv(text: str) -> list[dict[str, Any]]:
 
 def fetch_fred_series_rows(series_id: str, from_iso: str, to_iso: str) -> list[dict[str, Any]]:
     """FRED fredgraph.csv 零 key 端点。复用 update_us_liquidity._get_with_retry
-    （fd1759d HTTP 层重试韧性：403/429/5xx 退避 + 超时重试）。"""
-    resp = _get_with_retry(FRED_GRAPH_CSV_URL,
-                           {"id": series_id, "cosd": from_iso, "coed": to_iso})
+    （fd1759d HTTP 层重试韧性：403/429/5xx 退避 + 超时重试）。
+
+    `_get_with_retry` 的契约是「全败抛最后一次原异常」（面向 us_liquidity 自家
+    调用方的告警/missing 语义）；本脚本链降级只接 RuntimeError——r7 max 评审
+    C1 修根：不包一层则 ^TNX 在 FRED 拒连/超时/403 夜异常直穿、东财尾腿零调用，
+    与「失败沿链降级」声明不符（A 席探针护栏下复现）。"""
+    try:
+        resp = _get_with_retry(FRED_GRAPH_CSV_URL,
+                               {"id": series_id, "cosd": from_iso, "coed": to_iso})
+    except requests.RequestException as exc:
+        raise RuntimeError(f"fred fredgraph.csv 请求失败（重试尽）: {exc}") from exc
     rows = parse_fred_csv(resp.text)
     return [r for r in rows if from_iso <= r["date"] <= to_iso]
 
@@ -552,23 +559,42 @@ def update_ticker(data_root: Path, ticker: str, secid: str, *,
             # 东财=链尾兜底：异常上抛（如 push2his RemoteDisconnected）由 main
             # 捕获计 fail——沿用「东财炸=fail」既有语义，不吞成 empty
             fetched = _fetch_chain_source(source, ticker, beg_iso, end_iso)
+            break
+        try:
+            fetched = _fetch_chain_source(source, ticker, beg_iso, end_iso)
+        except RuntimeError as exc:
+            log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史失败: {exc}")
+            fetched = []
+            errored = True
         else:
-            try:
-                fetched = _fetch_chain_source(source, ticker, beg_iso, end_iso)
-            except RuntimeError as exc:
-                log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史失败: {exc}")
-                fetched = []
-                errored = True
+            if fetched and fetched[0]["date"] > beg_iso:
+                # 非空但未覆盖窗起（浅源形态：腾讯 usINX/usDJI 全史仅 1 行、
+                # hkHSTECH ~320 行上限，12-26 直连实测）——r7 max 评审 I3 修根：
+                # 非空即断链会让 --force/新建深窗回补与 Q-20261123-08 快照行回撤
+                # 自愈被静默截断。窗口过滤已剔早于 beg 的行，「覆盖」唯一判据=
+                # fetched[0]==beg（日常增量 beg=尾行交易日，健康源必回得出该行，
+                # 不触发本分支）；不满足即弃浅数据沿链降级。无后续源（XAUUSD=X
+                # 单源链）仍按原语义写入并留痕。
+                nxt = chain[chain.index(source) + 1] if source != chain[-1] else None
+                if nxt:
+                    log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史仅 {len(fetched)} 行"
+                        f"且首行 {fetched[0]['date']} 晚于窗起 {beg_iso}（深度不足），"
+                        f"降级 {SOURCE_DISPLAY[nxt]}")
+                    fetched = []
+                    continue
+                log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史首行 {fetched[0]['date']}"
+                    f"晚于窗起 {beg_iso}（深度不足）且无后续降级源，仍写入")
         if fetched:
             break
-        if source != "eastmoney":
+        if source != "eastmoney" and not errored:
             # 200+空返回（nasdaq data:null 反爬形态、腾讯 usINX 带日期空数组等）
             # 不算异常但等于该源失效——留痕再降级，防悄悄退化无人察觉
+            # （异常失败已在上面留痕，r7 评审 Minor 1：不再重复报「返回空」）
             nxt = chain[chain.index(source) + 1] if source != chain[-1] else None
             if nxt:
                 log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史返回空"
                     f"（疑似反爬/无该窗数据），降级 {SOURCE_DISPLAY[nxt]}")
-            elif not errored:
+            else:
                 log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史返回空且无后续降级源，"
                     "本次未回补")
     if not fetched:
@@ -595,6 +621,14 @@ def update_ticker(data_root: Path, ticker: str, secid: str, *,
     return "written"
 
 
+def default_history_tickers() -> list[str]:
+    """默认票单=secid 表 ∪ 新浪表，保序去重——HG00Y 两表共有（东财 kline 降级位
+    +新浪主源位），裸拼接曾致默认票单 15 条/14 唯一：全量轮新浪双请求、stats ok
+    双计、新浪失败夜东财尾腿双倍预算（r7 max 评审 I1）。"""
+    return list(dict.fromkeys(
+        list(CROSS_ASSET_HISTORY_SECIDS) + list(SINA_HISTORY_SYMBOLS)))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="跨资产票历史日线回补（票级源链主源 + 东财兜底，Q-20261109-04 / Q-20261225-02）")
     parser.add_argument("--backfill", type=int, default=800,
@@ -616,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error(f"--tickers 只接受 {sorted(allowed)}（得到 {raw!r}）")
             tickers.append(ticker)
     else:
-        tickers = list(CROSS_ASSET_HISTORY_SECIDS) + list(SINA_HISTORY_SYMBOLS)
+        tickers = default_history_tickers()
     from market_data_io import resolve_data_root
 
     data_root = resolve_data_root()
