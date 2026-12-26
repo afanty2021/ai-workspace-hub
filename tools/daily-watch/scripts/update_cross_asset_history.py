@@ -18,8 +18,9 @@
    push2his 端点级按请求数预算限流——每轮只放行头部 3-4 票（dict 序），12-04~09
    全断六天、12-11 起部分墙、「明日自愈」自 12-11 起 15 天未兑现（friction-log
    12-25 条勘正版）——按票把主源迁出东财，预算槽让给无替代源的票。各票源链
-   （HISTORY_SOURCE_CHAINS，左=主源，失败/空返回/浅返回〔非空但首行晚于窗起，
-   r7 I3〕沿链右移降级）：
+   （HISTORY_SOURCE_CHAINS，左=主源，失败/空返回沿链右移降级；浅返回〔非空但
+   首行晚于窗起〕=腾讯/中证腿弃浅降级〔r7 I3〕，Nasdaq/新浪/FRED 全窗源接受
+   写入〔r7 复查 M1：窗起至首行间无该源数据=假日/幻影日期，非深度截断〕）：
    - ^SOX→Nasdaq 官方 historical API（2026-11-09 接线：东财 251.SOX 深度受限
      仅 2026-07 起 89 行；exchange 官方 548 行全窗，双锚点 11-05 9011.14 /
      11-06 9390.25 与档案逐位一致）
@@ -167,6 +168,18 @@ HISTORY_SOURCE_CHAINS: dict[str, tuple[str, ...]] = {
 # 源名→留痕显示名（降级 Warning 用，nasdaq 沿用 2026-11-09 既有文案字样）
 SOURCE_DISPLAY: dict[str, str] = {"nasdaq": "Nasdaq", "sina": "新浪", "tencent": "腾讯",
                                   "csi": "中证", "fred": "FRED", "eastmoney": "东财"}
+
+# 全窗历史源（r7 复查 M1 修根，2026-12-26）：API 按窗参数返回完整历史，fetched[0]
+# 晚于窗起 ⟺ 窗起至首行之间该源日历上无数据（美东假日/周末、快照钩子北京日戳
+# 幻影日期），不是深度截断——接受新数据、零损失（窗内 stale 行该源日历永无对应
+# 日期，本就不可愈合）。实证：nasdaq fromdate+limit=9999、sina 全量返回+本地窗
+# 过滤（既有测试窗外行剔除锁）、fred cosd/coed（T+1 顺序发布，晚日期在场⟹早日期
+# 缺席=真无数据）。腾讯（320 行上限 12-25/26 实测）与中证（深度未证）=深度受限
+# 语义，维持 r7 I3 严格闸：浅返回弃数据沿链降级。不加闸门降级=防既有病：东财
+# 快照钩子给美股票打的 bare 行用北京日戳，幻影日期（如 ET 圣诞 12-25）落在
+# 15 行回看窗内 → beg 锚定幻影日 → 该日期永无 K 线 → 旧逻辑每夜弃 fred 数据
+# 降级东财（约 15 夜/每次美东假日，与迁源预算初衷相抵）。
+WINDOW_COMPLETE_HISTORY_SOURCES = frozenset({"nasdaq", "sina", "fred"})
 
 # 东财 push2his kline 与 push2 快照同票不同单位（2026-11-18 HG00Y 序列断裂案
 # 修根，friction 同日条）：101.HG00Y 的 kline 返回美元/磅（5.97），push2 快照/
@@ -531,7 +544,9 @@ def update_ticker(data_root: Path, ticker: str, secid: str, *,
                  sources_used: set[str] | None = None) -> str:
     """三态 'written' / 'empty' / 'fail'（无锁分支：钩子 16:30 前不与批量同跑，
     锁冲突按 fail 语义计，次日自愈）。主源按 HISTORY_SOURCE_CHAINS[ticker] 链
-    取数：非东财源失败/空返回沿链降级（留痕），东财源异常上抛（main 计 fail）。
+    取数：非东财源失败/空返回沿链降级（留痕），浅返回按源窗语义分流（全窗源接受、
+    深度受限源降级，见 WINDOW_COMPLETE_HISTORY_SOURCES），东财源异常上抛（main
+    计 fail）。
     sink 非空时收集 (series 路径, upsert 后尾行日期)——运行账本 data-close 的行
     锚定三元组（batch_ledger 接线）。sources_used 非空时同步收集写入行内 source
     指纹（降级时记的是实际写入的源，而非分发意图，max 评审 M-3）。"""
@@ -568,22 +583,32 @@ def update_ticker(data_root: Path, ticker: str, secid: str, *,
             errored = True
         else:
             if fetched and fetched[0]["date"] > beg_iso:
-                # 非空但未覆盖窗起（浅源形态：腾讯 usINX/usDJI 全史仅 1 行、
-                # hkHSTECH ~320 行上限，12-26 直连实测）——r7 max 评审 I3 修根：
-                # 非空即断链会让 --force/新建深窗回补与 Q-20261123-08 快照行回撤
-                # 自愈被静默截断。窗口过滤已剔早于 beg 的行，「覆盖」唯一判据=
-                # fetched[0]==beg（日常增量 beg=尾行交易日，健康源必回得出该行，
-                # 不触发本分支）；不满足即弃浅数据沿链降级。无后续源（XAUUSD=X
-                # 单源链）仍按原语义写入并留痕。
-                nxt = chain[chain.index(source) + 1] if source != chain[-1] else None
-                if nxt:
-                    log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史仅 {len(fetched)} 行"
-                        f"且首行 {fetched[0]['date']} 晚于窗起 {beg_iso}（深度不足），"
-                        f"降级 {SOURCE_DISPLAY[nxt]}")
-                    fetched = []
-                    continue
-                log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史首行 {fetched[0]['date']}"
-                    f"晚于窗起 {beg_iso}（深度不足）且无后续降级源，仍写入")
+                if source in WINDOW_COMPLETE_HISTORY_SOURCES:
+                    # 全窗源首行晚于窗起=窗起至首行间无该源数据（美东假日/周末、
+                    # 快照钩子北京日戳幻影日期）——r7 复查 M1 修根：接受写入，
+                    # 不再误判「深度不足」弃数据降级东财（东财零消耗；^TNX 幻影
+                    # 态旧逻辑每夜 1 次东财请求 ×约 15 交易日/每次美东假日）。窗内
+                    # stale 行该源日历永无对应日期，接受不漏任何可愈合行。
+                    log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史首行 {fetched[0]['date']}"
+                        f"晚于窗起 {beg_iso}（窗起至首行间无该源数据，疑似假日/非交易日），"
+                        f"接受 {len(fetched)} 行")
+                else:
+                    # 非空但未覆盖窗起（浅源形态：腾讯 usINX/usDJI 全史仅 1 行、
+                    # hkHSTECH ~320 行上限，12-26 直连实测）——r7 max 评审 I3 修根：
+                    # 非空即断链会让 --force/新建深窗回补与 Q-20261123-08 快照行回撤
+                    # 自愈被静默截断。窗口过滤已剔早于 beg 的行，「覆盖」唯一判据=
+                    # fetched[0]==beg（日常增量 beg=尾行交易日，健康源必回得出该行，
+                    # 不触发本分支）；深度受限源不满足即弃浅数据沿链降级。无后续源
+                    # 仍按原语义写入并留痕。
+                    nxt = chain[chain.index(source) + 1] if source != chain[-1] else None
+                    if nxt:
+                        log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史仅 {len(fetched)} 行"
+                            f"且首行 {fetched[0]['date']} 晚于窗起 {beg_iso}（深度不足），"
+                            f"降级 {SOURCE_DISPLAY[nxt]}")
+                        fetched = []
+                        continue
+                    log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史首行 {fetched[0]['date']}"
+                        f"晚于窗起 {beg_iso}（深度不足）且无后续降级源，仍写入")
         if fetched:
             break
         if source != "eastmoney" and not errored:
@@ -649,6 +674,9 @@ def main(argv: list[str] | None = None) -> int:
             if ticker not in allowed:
                 parser.error(f"--tickers 只接受 {sorted(allowed)}（得到 {raw!r}）")
             tickers.append(ticker)
+        # r7 复查 M7：白名单路径与默认票单（I1）同病理——`--tickers HG00Y,HG00Y`
+        # 曾双请求双计 ok，保序去重收口
+        tickers = list(dict.fromkeys(tickers))
     else:
         tickers = default_history_tickers()
     from market_data_io import resolve_data_root
