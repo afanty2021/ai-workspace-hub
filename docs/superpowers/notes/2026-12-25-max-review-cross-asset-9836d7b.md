@@ -97,3 +97,11 @@
 | 变异计数 | A 席沙箱落盘日志 | 初稿两处计数不准确，已改写 |
 
 核查过程自纠三处（未带入报告，已记 friction-log 12-26 条）：zsh 双引号内 `"$rev:path"` 的 `:t` 被当修饰符吞、计数假 0（阳性对照抓出；用户 12-26 拍板，已补进 AGENTS / CLAUDE / 两份模板四处同源 zsh 条）；I1 探针判定行预期值写错（以数据行为准）；账本按 run_id 子串筛日期漏掉两条 `amend-done`（改按 `at` 字段复核后确认闭环）。
+
+## 处置回执（2026-12-26 修复波，用户拍板「按报告处置建议全修」）
+
+- **修复波① `a53bdc4`（代码+测试）**：C1（`fetch_fred_series_rows` 包 `requests.RequestException → RuntimeError`）+ I1（`default_history_tickers()` 保序去重）+ I3（窗起覆盖闸：非东财源非空但首行晚于 beg 判深度不足，弃浅数据沿链降级、无后续源仍写入留痕）+ Minor 1（异常降级不再重复报「返回空」）/3（CSI 八位非数字用例）/4（FRED 缺测哨兵删除）/8（^TNX secid=171.US10Y 降级腿锁）全落；I2 落点=测试面（反向覆盖+全表精确链序+HSTECH 成功/空返回两发）；测试 54→61；变异三发全灭（撤包裹/撤去重/撤闸门 4 测试立红）+还原逐字节一致；全量 1798 passed+11 skipped（主检出口径）。
+- **修复波②（docs+生产 prompt，同波次笔）**：Minor 9 全部落点——skill `daily-watch.md`（源清单行+18:10 第 3 条+限流判据）、`DATA-SOURCES.md`（000832 行+票级覆盖段扩全链）、`tools/daily-watch/README.md`（push2his 行/Nasdaq 行/:487 注记）、生产 prompt `close-of-day-1810.txt`（默认 14 票=票级源链+「东财主源 5 票全断」限流判据；双登记=CHANGELOG 修复波②条+queue Q-20261226-01）；I4 口径勘正与 Minor 10 双口径、C1 勘注回填 9836d7b 条。
+- **未修（原建议范围外，记录备查）**：Minor 2（降级三形态覆盖不均，I2 已补 HSTECH/链表两处为部分覆盖）/5（fetch 窗口与 CSI 参数零锁）/6（新解析器日期只验格式）/7（beg 回撤测试尾行弱锁）/11（模块头 amount 注记过时+docstring KeyError+sources_used 只记尾行源——「验证读 series 尾行 source」口径已在本回执与 CHANGELOG 注记）。
+- **生产验证窗**：12-26 为周六（美东 12-25 圣诞休市），当日 18:10 轮=日增量形态冒烟（各源应回 ==beg 行、零降级零东财调用）；首个含新数据的实质验证窗=12-28（周一）18:10。验证方法=读各 series 尾行 `source` 字段（账本 `sources_used` 为整批并集、不可按票读，见 Minor 11③），并以 batch-crossasset 的 fail 数为辅。
+
