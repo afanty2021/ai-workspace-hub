@@ -91,7 +91,16 @@ def fetch_tip_closes(start_days: int = 800) -> tuple[list[str], list[float]]:
     import yfinance as yf  # noqa: PLC0415 — 仪表级可选依赖，缺包走 main 告警
 
     start = (date.today() - timedelta(days=start_days)).isoformat()
-    hist = yf.Ticker(YF_SYMBOL).history(start=start, interval="1d", auto_adjust=True)
+    try:
+        hist = yf.Ticker(YF_SYMBOL).history(start=start, interval="1d", auto_adjust=True)
+    except Exception as exc:
+        # r6/D12 分诊（12-25 18:25 实案）：yfinance 库内部对限流/降级响应的未防御
+        # 下标会以裸消息（如 'NoneType' object is not subscriptable）向上抛——
+        # 本函数的 None/空防护没机会触发，wrapper 日志只见裸消息无从分层。
+        # 翻译成带层名的 RuntimeError，main 兜底语义不变（仪表级 warn+missing 恒 exit 0）。
+        raise RuntimeError(
+            f"yfinance 调用失败（限流/网络降级时库内部异常常见，本仓防护之前抛出）: {exc}"
+        ) from exc
     if hist is None or len(hist) == 0:
         raise RuntimeError("yfinance 返回空 K 线（TIP）")
     if getattr(hist.index, "tz", None) is not None:

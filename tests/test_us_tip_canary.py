@@ -99,6 +99,38 @@ class ComputeRowsTests(unittest.TestCase):
                     utc.update_tip(Path(tmp))
 
 
+class FetchLayerTests(unittest.TestCase):
+    def test_yfinance_internal_exception_translated(self) -> None:
+        """r6/D12 分诊（12-25 18:25 实案）：yfinance 库内部对限流/降级响应的未防御
+        下标以裸消息上抛（'NoneType' object is not subscriptable）——fetch_tip_closes
+        须翻译成带层名的 RuntimeError，wrapper 日志才可分层归因。"""
+        import sys
+        import types
+
+        fake = types.ModuleType("yfinance")
+
+        class _FakeTicker:
+            def __init__(self, *args, **kwargs) -> None:  # noqa: ARG002
+                pass
+
+            def history(self, *args, **kwargs):
+                raise TypeError("'NoneType' object is not subscriptable")
+
+        fake.Ticker = _FakeTicker
+        saved = sys.modules.get("yfinance")
+        sys.modules["yfinance"] = fake
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                utc.fetch_tip_closes()
+        finally:
+            if saved is not None:
+                sys.modules["yfinance"] = saved
+            else:
+                sys.modules.pop("yfinance", None)
+        self.assertIn("yfinance 调用失败", str(ctx.exception))
+        self.assertIn("NoneType", str(ctx.exception))
+
+
 class WritePathTests(unittest.TestCase):
     def _fixture(self) -> tuple[list[str], list[float]]:
         return _dense("2026-01-01", 60)  # 短窗：配合 MONTHS=(1,) 假口径
