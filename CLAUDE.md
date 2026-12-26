@@ -152,6 +152,6 @@ Claude 应该创建一篇 `wiki/sources/YYYY-MM-DD-first-note.md`，并在 `work
 - 每周结构体检、给精简建议：`system/skills/structure-health.md`。
 - active-context 三道闸门：`python3 system/scripts/prune_active_context.py --apply`。
 - **cron 档启停留痕（2026-12-07 评审 I-13 补）**：在册定时档=每周日 9:30 冻结墙钟时间炸弹巡检（freeze_date_sweep，automation-07819dc4；11-29 首跑一次，12-02 14:34 起 paused 无留痕，12-07 评审发现、用户在 Automations 页恢复）。任何 cron 档的创建/暂停/恢复/删除，同一会话内在 friction-log 追加一行（automation id + 日期 + 原因）——工具层无启停审计，靠登记兜底。
-- **调度拓扑（2026-12-25 起，launchd 迁移试点）**：日报四档派发者=launchd `ai.workspace-hub.{premarket-report,eod-batch,us-liquidity-slot,qlib-download}`（对应 app 档 c2895bd5/1e7fca91/2b56f6a0 已于 12-24 18:31 暂停、59bdf7a0 按 r6/D6 拍板暂停）；排程真相源=`tools/cron/launchd/*.plist`，拓扑权威=`system/skills/daily-watch.md`「调度拓扑」段，包装器失败检出=`data/.state/launchd-failures.jsonl`+盘前 f 项（机制落点=本日 CHANGELOG「r6 修复波」条）。
+- **调度拓扑（2026-12-25 起，launchd 迁移试点）**：日报四档派发者=launchd `ai.workspace-hub.{premarket-report,eod-batch,us-liquidity-slot,qlib-download}`（对应 app 档 c2895bd5/1e7fca91/2b56f6a0 已于 12-24 18:31 暂停、59bdf7a0 按 r6/D6 拍板暂停）；排程真相源=`tools/cron/launchd/*.plist`，拓扑权威=`system/skills/daily-watch.md`「调度拓扑」段，包装器失败检出=`data/.state/launchd-failures.jsonl`+盘前 f 项（机制落点=本日 CHANGELOG「r6 修复波」条）。档位操作两纪律（X8 后立，2026-12-26）：暂停 app 档前须核对其替补 launchd 档已在册（`launchctl print` 有排程）、新建档反向同理；prompt 真相源=repo 文件（改 prompt=直改 `tools/cron/prompts/*.txt`+双登记；DB 副本=迁移档案、试点回退前须 CronUpdate 回同步）——落点=2026-12-26 CHANGELOG「r6 D12 处置回执」条。
 
 <!-- 文件说明：Claude Code 入口路由和工作规则。 -->
