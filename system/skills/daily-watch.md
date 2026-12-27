@@ -93,7 +93,7 @@ Longbridge Skill/CLI 是独立 Agent 扩展，不是 `tools/daily-watch/` 的内
 3. **运行账本完整性（2026-12-07 D7 用户拍板，Q-20261207-02 I-10）**：`python3 system/scripts/run_archive.py verify` 须 `clean: True`；`clean: False`（undeclared / unfinished_amends / orphan_opens / sentinel / chain_breaks 任一非空）→ 红色警告逐条点名，**不自动 amend**（已入账产物的修订走会话内 amend 两步：`amend --run-id R --target P --reason …` 改前后 `--done`），并在盘前简报首行带警告——检测器仓内自带但从未接例行闸门，「评审修复改写已 close 日报未记账」同族已 4 簇（11-09/11-12/11-18/12-04）。
 4. 命中警告 → 盘前简报首行红色警告+口径说明注记；**不自动补跑、不写 data/**（补跑归用户指令或当晚 18:10 轮）。
 5. **停机中间日扫描（2026-12-22 D7 修根，防御性扫描）**：另扫最近 7 个自然日（不含今天与昨日——昨日已由第 1 项查）：逐日 batch open 行全缺的自然日红色警告点名日期（18:25 独立档每日含周末都应记 open，全缺=该日机器未运行）。论据勘正：12-21 晨检出的真实缺口=12-18（周五休眠，series 尾行+收盘档缺失检出）与 12-20（周日双档 failed，a 项次日抓到）——「12-19 全天缺口盲形」系评审方周历换算错误（12-19=周六非交易日，18:25 档三组 open 在账）；本扫描针对的残余形态=孤立中间全缺日（如周五休眠+周六缺+周日恢复，周六全缺日不进昨日窗也不进 d 项交易日窗）。
-6. **自动化档位健康（2026-12-22 D8 拍板，r5 X4 修根）**：跑 `python3 system/scripts/automation_runs_health.py`（只读 `~/.zcode` 库副本，恒 exit 0）：输出含 FAILED/RUNNING-STUCK 行 → 红色警告逐行点名（error=None 注记「无诊断信息」——12-20/21 五档 failed 全部 error=None、12-19 18:10 档 running 卡死无人察觉）；「全部干净」→ 一行带过或省略。只读不重跑不补跑（补跑由对应档位当晚轮自愈）。
+6. **自动化档位健康（2026-12-22 D8 拍板，r5 X4 修根；r6 I-5/D5 扩 launchd 面、r8 I-1/M-12 同步）**：跑 `python3 system/scripts/automation_runs_health.py`（只读 `~/.zcode` 库副本 + launchd 包装器失败状态文件 `data/.state/launchd-failures.jsonl`，默认窗 96h〔r8 前为 48h——48h×Mon-Fri 曾致周五四档失败永不进任何工作日扫描窗〕，恒 exit 0）：输出含 FAILED/RUNNING-STUCK/**LAUNCHD-FAIL** 行 → 红色警告逐行点名（error=None 注记「无诊断信息」；LAUNCHD-FAIL 行=launchd 档 rc≠0 记录〔slot/rc/时间/stage/日志路径〕逐行原样转引；库不可用注记=app 库侧跳过但 launchd 段照扫）；「全部干净」→ 一行带过或省略。只读不重跑不补跑（补跑由对应档位当晚轮自愈）。
 
 ## 盘前档读数纪律（2026-12-07 max 评审 I-8/I-9 修根，硬规则）
 
