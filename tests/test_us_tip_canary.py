@@ -129,6 +129,41 @@ class FetchLayerTests(unittest.TestCase):
                 sys.modules.pop("yfinance", None)
         self.assertIn("yfinance 调用失败", str(ctx.exception))
         self.assertIn("NoneType", str(ctx.exception))
+        # r8 M-4：异常链锁——`from exc` 断开（__cause__ 变 None）时本发立红，
+        # 日志分层归因要求原始 TypeError 可回溯
+        self.assertIsInstance(ctx.exception.__cause__, TypeError)
+
+    def test_local_empty_guard_not_rewrapped_as_yfinance(self) -> None:
+        # r8 M-4：try 边界锁——本仓「返回空 K 线」守卫在 try 外，若被移入 try
+        # 会被二次包裹成「yfinance 调用失败: yfinance 返回空 K 线」，本仓 bug 被
+        # 错记到 yfinance 头上（日志分层归因静默退化）。守卫触发时消息必须仍是
+        # 纯本仓文案、__cause__ 为 None
+        import sys
+        import types
+
+        fake = types.ModuleType("yfinance")
+
+        class _FakeTicker:
+            def __init__(self, *args, **kwargs) -> None:  # noqa: ARG002
+                pass
+
+            def history(self, *args, **kwargs):
+                return None  # yfinance 返回空 → 走本仓守卫分支
+
+        fake.Ticker = _FakeTicker
+        saved = sys.modules.get("yfinance")
+        sys.modules["yfinance"] = fake
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                utc.fetch_tip_closes()
+        finally:
+            if saved is not None:
+                sys.modules["yfinance"] = saved
+            else:
+                sys.modules.pop("yfinance", None)
+        self.assertIn("返回空 K 线", str(ctx.exception))
+        self.assertNotIn("yfinance 调用失败", str(ctx.exception))
+        self.assertIsNone(ctx.exception.__cause__)
 
 
 class WritePathTests(unittest.TestCase):

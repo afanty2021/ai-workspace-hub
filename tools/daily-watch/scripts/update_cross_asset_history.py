@@ -174,7 +174,9 @@ SOURCE_DISPLAY: dict[str, str] = {"nasdaq": "Nasdaq", "sina": "新浪", "tencent
 # 幻影日期），不是深度截断——接受新数据、零损失（窗内 stale 行该源日历永无对应
 # 日期，本就不可愈合）。实证：nasdaq fromdate+limit=9999、sina 全量返回+本地窗
 # 过滤（既有测试窗外行剔除锁）、fred cosd/coed（T+1 顺序发布，晚日期在场⟹早日期
-# 缺席=真无数据）。腾讯（320 行上限 12-25/26 实测）与中证（深度未证）=深度受限
+# 缺席=真无数据）。新浪全量深度 12-27 直测：HG=2589 行（2016-12-27 起，约 10 年）、
+# XAU=5184 行（2006 起）——800 天默认窗远不触及上限（r8 M-6 补证）。
+# 腾讯（320 行上限 12-25/26 实测）与中证（深度未证）=深度受限
 # 语义，维持 r7 I3 严格闸：浅返回弃数据沿链降级。不加闸门降级=防既有病：东财
 # 快照钩子给美股票打的 bare 行用北京日戳，幻影日期（如 ET 圣诞 12-25）落在
 # 15 行回看窗内 → beg 锚定幻影日 → 该日期永无 K 线 → 旧逻辑每夜弃 fred 数据
@@ -590,8 +592,8 @@ def update_ticker(data_root: Path, ticker: str, secid: str, *,
                     # 态旧逻辑每夜 1 次东财请求 ×约 15 交易日/每次美东假日）。窗内
                     # stale 行该源日历永无对应日期，接受不漏任何可愈合行。
                     log(f"Warning: {ticker} {SOURCE_DISPLAY[source]} 历史首行 {fetched[0]['date']}"
-                        f"晚于窗起 {beg_iso}（窗起至首行间无该源数据，疑似假日/非交易日），"
-                        f"接受 {len(fetched)} 行")
+                        f"晚于窗起 {beg_iso}（窗起至首行间无该源数据：疑似假日/非交易日，"
+                        f"或该源历史起点晚于窗起），接受 {len(fetched)} 行")
                 else:
                     # 非空但未覆盖窗起（浅源形态：腾讯 usINX/usDJI 全史仅 1 行、
                     # hkHSTECH ~320 行上限，12-26 直连实测）——r7 max 评审 I3 修根：
@@ -667,7 +669,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="票间间隔秒数（push2his IP 级限流防御，默认 3.0）")
     args = parser.parse_args(argv)
     allowed = {**CROSS_ASSET_HISTORY_SECIDS, **SINA_HISTORY_SYMBOLS}
-    if args.tickers:
+    if args.tickers is not None:  # r8 M-10：空串也走白名单校验 fail-loud（旧 `if args.tickers` 把 --tickers "" 静默放成全量 14 票）
         tickers = []
         for raw in args.tickers.split(","):
             ticker = raw.strip().upper()

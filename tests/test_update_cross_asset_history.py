@@ -460,11 +460,15 @@ class SinaSourceTests(unittest.TestCase):
             '{"date": "2026-11-06", "open": 4087.48, "high": 4106.79, "low": 4028.27, '
             '"close": 4070.75, "volume": null, "amount": null, "source": "sina"}\n',
             encoding="utf-8")
+        fake_today = date(2026, 11, 27)  # today 注入（r8 M-9：真钟下窗起随日历漂移，
+        # 2029-01-13 恰落样张首行=「接受 3 行」断言单日假红；对齐其他用例的注入惯例）
         captured = io.StringIO()
         with patch("update_cross_asset_history.requests.get",
                    return_value=self._sina_mock()) as mock_get, \
+                patch("update_cross_asset_history.date") as fake_date, \
                 patch("update_cross_asset_history.log",
                       side_effect=lambda m: captured.write(str(m) + "\n")):
+            fake_date.today.return_value = fake_today
             status = ucah.update_ticker(self.root, "XAUUSD=X", "",
                                         backfill_days=800)
         self.assertEqual(status, "written")
@@ -500,6 +504,16 @@ class SinaSourceTests(unittest.TestCase):
         self.assertEqual(mock_get.call_args.kwargs["params"], {"symbol": "XAU"})
         with self.assertRaises(SystemExit):
             ucah.main(["--tickers", "600276.SH"])
+
+    def test_main_rejects_empty_tickers_string(self) -> None:
+        # r8 M-10：--tickers ""（空串）旧 `if args.tickers` 判 falsy 静默放成全量
+        # 14 票真网络请求——空串与空格/尾逗号/未知票同口径 fail-loud exit 2
+        with patch("update_cross_asset_history.requests.get") as mock_get, \
+                patch("market_data_io.resolve_data_root", return_value=self.root):
+            with self.assertRaises(SystemExit) as ctx:
+                ucah.main(["--tickers", ""])
+        self.assertEqual(ctx.exception.code, 2)
+        mock_get.assert_not_called()  # 白名单校验先于任何请求
 
 
     def test_main_dispatch_routes_sox_to_nasdaq_and_tnx_to_fred(self) -> None:
@@ -1055,6 +1069,39 @@ class SourceChainTests(unittest.TestCase):
                          ("2026-12-28", 4.40, "fred"))
         phantom = next(r for r in rows if r["date"] == "2026-12-25")
         self.assertEqual(phantom["source"], "eastmoney")  # 幻影行原样保留（该源日历永无此日期）
+
+    def test_nasdaq_phantom_gap_accepts_rows_without_eastmoney(self) -> None:
+        # r8 M-5 成员锁：全窗集合删 nasdaq 时本发立红（席 B B1 变异 0 红——三个
+        # 全窗源里 nasdaq 唯一没有「浅返回接受」行为锁的成员，^SOX/^IXIC 幻影夜
+        # 退回每夜降级东财将测试全绿）。形态=fred 幻影发的同构：bare 快照尾行锚
+        # 定 beg，nasdaq 首行晚于 beg → 接受写入、东财零调用
+        (self.root / "market" / "series" / "^SOX.jsonl").write_text(
+            '{"date": "2024-01-02", "close": 4800.0, "volume": 0.0, "amount": 0.0, "source": "eastmoney-kline"}\n'
+            '{"date": "2026-12-25", "close": 9740.0, "volume": null, "amount": null, "source": "eastmoney"}\n',
+            encoding="utf-8")
+        fake_today = date(2026, 12, 30)  # to_iso 需 ≥ 12-28（nasdaq 本地窗过滤含新行）
+        captured = io.StringIO()
+        with patch("update_cross_asset_history.requests.get",
+                   return_value=_nasdaq_response([
+                       _nasdaq_row("12/28/2026", "9,700.00", "9,750.00", "9,800.00", "9,650.00"),
+                   ])) as mock_get, \
+                patch("update_cross_asset_history.date") as fake_date, \
+                patch("update_cross_asset_history.log",
+                      side_effect=lambda m: captured.write(str(m) + "\n")):
+            fake_date.today.return_value = fake_today
+            status = ucah.update_ticker(self.root, "^SOX", "251.SOX",
+                                        backfill_days=800)
+        self.assertEqual(status, "written")
+        self.assertEqual(len(mock_get.call_args_list), 1)  # nasdaq 单请求，东财零调用
+        self.assertIn("疑似假日/非交易日", captured.getvalue())
+        self.assertIn("接受 1 行", captured.getvalue())
+        self.assertNotIn("降级", captured.getvalue())
+        rows = [json.loads(x) for x in (self.root / "market" / "series" / "^SOX.jsonl")
+                .read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((rows[-1]["date"], rows[-1]["source"]),
+                         ("2026-12-28", "nasdaq-historical"))
+        phantom = next(r for r in rows if r["date"] == "2026-12-25")
+        self.assertEqual(phantom["source"], "eastmoney")  # 幻影行原样保留
 
     def test_csi_shallow_rows_fall_through_to_tencent(self) -> None:
         # r7 复查 M5：覆盖闸泛化性此前只对腾讯有行为锁（B 席 B2 变异存活——闸只
