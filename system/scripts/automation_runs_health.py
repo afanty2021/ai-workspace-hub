@@ -12,9 +12,14 @@
 检出，本文件才是。文件不存在=尚无失败记录（不算失败）。另落 M-3：DB 副本两读
 一致性（撕裂读点名）+ sqlite3.Error 不再炸非零退出（恒 exit 0 契约）。
 
+2026-12-27 r8 扩展（I-1/I-2/M-2）：默认窗 48h→96h（``DEFAULT_HOURS``——48h×盘前
+Mon-Fri 排程=周五白天到周六早间的档失败永不进入任何工作日扫描窗，首案=jsonl
+12-25 两行）；库缺失/损坏不再短路 launchd 段（汇总行注明「库不可用」，两数据源
+解耦）；launchd 段 JSON 非对象行/文件不可读同样点名不炸（恒 exit 0 契约补齐）。
+
 用法::
 
-    automation_runs_health.py            # 默认扫描窗口 48h
+    automation_runs_health.py            # 默认扫描窗口 96h（r8 I-1 前为 48h）
     automation_runs_health.py --hours 72
 
 输出（人类可读，盘前会话逐行转引）::
@@ -40,6 +45,13 @@ from typing import Any
 
 DEFAULT_DB = Path.home() / ".zcode" / "v2" / "tasks-index.sqlite"
 DEFAULT_LAUNCHD_FAILURES = Path(__file__).resolve().parents[2] / "data" / ".state" / "launchd-failures.jsonl"
+# r8 I-1：默认窗 48h→96h。病灶=48h×盘前 Mon-Fri 排程：周一 08:35−48h=周六 08:35，
+# 周五 18:10/18:25/21:00/23:00 四档的失败（含首案 jsonl 12-25 两行）永不进入任何
+# 工作日扫描窗；96h 使周一窗起=周四 08:35，完整覆盖周五四档并留假日周一余量。
+# 机制偏离 r8 报告 D1 草图（f 项 prompt 加 --hours 96）的依据：病灶在扫描窗口参数
+# 而非 prompt 判据——改脚本默认窗 prompt 零改动（免 cron 行为变更双登记），修根
+# 覆盖面含未来任何消费者（留痕=r8 报告处置回执+CHANGELOG「r8 修复波③」条）。
+DEFAULT_HOURS = 96
 SIDECARS = ("-wal", "-shm")
 STUCK_RUNNING_MINUTES = 60  # running 超过 60 分钟未推进=卡死
 
@@ -74,18 +86,27 @@ def _read_launchd_failures(path: Path, hours: int, now: datetime) -> list[str]:
     """扫 launchd 包装器失败状态文件（r6 I-5/D5）：近窗 rc≠0 行逐条点名。
 
     文件不存在=尚无失败记录，静默返回空（口径同 feishu-sent.jsonl「未接线跳过」）。
-    不可解析行也点名（状态文件本身坏了必须可见，不静默吞）。
+    不可解析行也点名（状态文件本身坏了必须可见，不静默吞）。r8 M-2：JSON 非对象行
+    （``[1,2]``/``null`` 等，``rec.get`` 曾 AttributeError 带栈炸出）与文件不可读
+    （如 chmod 000 的 PermissionError）同样点名不炸——「恒 exit 0」契约对新增段生效。
     """
     if not path.is_file():
         return []
     cutoff = now - timedelta(hours=hours)
     lines: list[str] = []
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    try:
+        raw_text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        lines.append(f"  LAUNCHD-FAIL 状态文件不可读（{exc}）")
+        return lines
+    for raw in raw_text.splitlines():
         raw = raw.strip()
         if not raw:
             continue
         try:
             rec = json.loads(raw)
+            if not isinstance(rec, dict):
+                raise ValueError("非对象行")
             ts_str = str(rec.get("ts", ""))
             ts_dt = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
         except (json.JSONDecodeError, ValueError):
@@ -107,22 +128,31 @@ def _fmt_ts(ms: Any) -> str:
         return "-"
 
 
-def scan(db_path: Path = DEFAULT_DB, hours: int = 48,
+def scan(db_path: Path = DEFAULT_DB, hours: int = DEFAULT_HOURS,
          now: datetime | None = None,
          launchd_path: Path = DEFAULT_LAUNCHD_FAILURES) -> list[str]:
     """近窗扫描，返回人类可读行列表（首行=汇总；无异常=仅汇总一行「全部干净」）。
 
     r6 M-3：库副本连读两遍比对（撕裂读嫌疑点名，以第二读为准）；
-    r6 I-5/D5：同扫 launchd 包装器失败状态文件。
+    r6 I-5/D5：同扫 launchd 包装器失败状态文件；
+    r8 I-2：库读与 launchd 段解耦——库缺失/损坏不再短路整段（旧版库异常上抛使
+    launchd 失败行被整体吞且 exit 0 静默，检出网两个独立数据源被串成一个失败点），
+    改为库侧跳过并在汇总行注明「库不可用」，launchd 段无条件执行。
     """
     now = now or datetime.now()
     cutoff = now - timedelta(hours=hours)
     lines: list[str] = []
     failed = stuck = asleep = ok = 0
-    rows_first = _read_runs_once(db_path)
-    rows = _read_runs_once(db_path)
-    if rows_first != rows:
-        lines.append("  两读不一致（撕裂读嫌疑）——以第二读为准，建议下轮复查")
+    db_error = ""
+    try:
+        rows_first = _read_runs_once(db_path)
+        rows = _read_runs_once(db_path)
+    except (FileNotFoundError, sqlite3.Error, OSError) as exc:
+        rows = []
+        db_error = str(exc)
+    else:
+        if rows_first != rows:
+            lines.append("  两读不一致（撕裂读嫌疑）——以第二读为准，建议下轮复查")
     for r in rows:
         created = r.get("created_at")
         try:
@@ -157,9 +187,12 @@ def scan(db_path: Path = DEFAULT_DB, hours: int = 48,
         else:
             ok += 1
     launchd_lines = _read_launchd_failures(launchd_path, hours, now)
+    if db_error:
+        lines.append(f"  库不可用（{db_error}）——app 库侧本轮跳过，launchd 失败段独立扫描")
     summary = (f"[automation-runs-health] 窗口 {hours}h：failed={failed} "
-               f"卡死running={stuck} asleep={asleep} 正常/进行中={ok} launchd失败={len(launchd_lines)}")
-    if failed or stuck or launchd_lines:
+               f"卡死running={stuck} asleep={asleep} 正常/进行中={ok} launchd失败={len(launchd_lines)}"
+               + ("（库不可用）" if db_error else ""))
+    if failed or stuck or launchd_lines or db_error:
         return [summary] + lines + launchd_lines
     return [f"{summary}（asleep/failed 明细略——无 failed 无卡死）" if asleep else
             "[automation-runs-health] 全部干净"]
@@ -167,7 +200,8 @@ def scan(db_path: Path = DEFAULT_DB, hours: int = 48,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="automation 档位健康扫描（只读库副本，恒 exit 0）")
-    parser.add_argument("--hours", type=int, default=48, help="扫描窗口小时数（默认 48）")
+    parser.add_argument("--hours", type=int, default=DEFAULT_HOURS,
+                        help=f"扫描窗口小时数（默认 {DEFAULT_HOURS}，r8 I-1 前为 48）")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="库路径（测试注入用）")
     parser.add_argument("--launchd-failures", type=Path, default=DEFAULT_LAUNCHD_FAILURES,
                         help="launchd 包装器失败状态文件路径（测试注入用）")
