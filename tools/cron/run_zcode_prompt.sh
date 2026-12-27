@@ -11,8 +11,9 @@
 #       陈锁判定=pid 存活+命令行核对（本脚本路径与 label 同现），锁龄不参与——
 #       LLM 档正常时长 25~40 分钟，旧版 find -mtime +10m 会把健康锁强拆（r6 I-1b，
 #       实案=eod 38 分钟/盘前 25 分钟；仓外 qlib 脚本自注「锁龄不参与判定」同判）。
-#       SIGTERM/INT 先 kill 子进程再清锁——旧版 EXIT trap 只删锁，子进程孤儿续跑期间
-#       同 label 新触发可拿锁并发重入（r6 I-1a，探针复现；12-25 13:00 install 循环
+#       SIGTERM/INT 先 kill 子进程再 wait 收割、然后清锁——旧版 EXIT trap 只删锁
+#       且 r6 版 kill 后不 wait，子进程退出延迟内锁已消失、同 label 新触发可并发
+#       重入（r6 I-1a 探针复现+r8 席 A E7 量化残余窗；12-25 13:00 install 循环
 #       bootout 杀在跑盘前作业=该形态生产前科）。
 # 模型面: 无头 -p 无 --model flag（CLI 0.18.4 实测，也无 ZCODE_MODEL env）——
 #       实跑用宿主配置缺省模型（12-25 实证 GLM-5.4，premarket 日志 :38）；
@@ -94,7 +95,12 @@ acquire_lock() {
 }
 if acquire_lock; then
     trap 'rm -rf "$LOCK_DIR"' EXIT
-    trap '[ -n "$CHILD_PID" ] && kill "$CHILD_PID" 2>/dev/null; record_failure 143 terminated; exit 143' TERM INT
+    # r8 M-1：kill 后 wait 收割子进程再 exit——旧版无 wait 时锁随 EXIT trap 在
+    # 子进程退出延迟内已消失，同 label 新触发可拿锁并发重入（r8 席 A E7 实证窗口
+    # ≈子进程 TERM 退出延迟，亚秒级非零）；wait 挂到子进程真正退出，窗口闭合。
+    # 已知限制：子进程若无视 TERM 则 wait 悬挂（launchd bootout 对进程组发
+    # TERM，node 响应 TERM 退出，实战无悬挂先例；需要硬超时另议）。
+    trap '[ -n "$CHILD_PID" ] && { kill "$CHILD_PID" 2>/dev/null; wait "$CHILD_PID" 2>/dev/null; }; record_failure 143 terminated; exit 143' TERM INT
 else
     exit 9
 fi
