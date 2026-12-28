@@ -5,7 +5,8 @@ prompt / install_launchd.sh 此前零测试锁（tests 引用全 0 行，阳性�
 指向、排程工件语法、PLISTS 数组与目录一致性、prompt 关键锚点全部靠人工核对。本文件
 补一层静态契约网（不触 launchctl、不装档、CI 缺工具自动跳过）：
 
-- bash -n 语法：四件包装器/安装器（缺 bash 跳过）
+- bash -n 语法：四件包装器/安装器（缺 bash 或 windows 跳过——windows 的 bash
+  对 launchd/macOS 工件无判别力，CI 52220101294 实证）
 - plutil -lint：四份 plist（缺 plutil〔非 macOS〕跳过）
 - install_launchd.sh PLISTS 数组 == tools/cron/launchd/*.plist 实际文件集
 - 每份 plist ProgramArguments 引用的 .sh 在仓内存在（按 basename 对齐）
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -40,6 +42,11 @@ def _plists() -> list[Path]:
 
 class ShellSyntaxTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("bash"), "缺 bash：跳过")
+    @unittest.skipIf(
+        sys.platform == "win32",
+        "Windows 跳过：四件 .sh 是 launchd/macOS 工件，windows 的 bash 对其无判别力"
+        "（CI 52220101294 实证 bash -n rc=1 且 stderr 空——ubuntu 同测试绿、macOS 本地绿，"
+        "非脚本语法问题；嫌疑=bash 解析到 WSL 启动器面或 CRLF 行尾，均在跳过面内）")
     def test_shell_scripts_pass_bash_n(self) -> None:
         for name in WRAPPER_SCRIPTS:
             path = CRON_DIR / name
