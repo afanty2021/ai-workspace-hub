@@ -78,7 +78,7 @@ Longbridge Skill/CLI 是独立 Agent 扩展，不是 `tools/daily-watch/` 的内
 | 输出 | 路径 |
 |------|------|
 | 日报 | `output/daily-watch/YYYY-MM/YYYY-MM-DD.md` |
-| 盘前日报 | `output/daily-watch/YYYY-MM/YYYY-MM-DD-premarket.md`（8:35 cron 自动生成：隔夜美股/商品快照+A 股要闻+池内公告；**不写 series、不建证据卡、不写 active-context、不 git 提交**，账本走 run_archive --kind watch，**严禁占用收盘日报路径**；2026-11-11 用户批准新建、11-12 首跑；账本 close 后同款飞书推送，`--file` 指向 `-premarket.md`，2026-12-03 接线） |
+| 盘前日报 | `output/daily-watch/YYYY-MM/YYYY-MM-DD-premarket.md`（8:35 cron 自动生成：隔夜美股/商品快照+A 股要闻+池内公告〔巨潮 hisAnnouncement/query **一律逐票单查**——stock 参数多票逗号拼接被静默忽略退化成全市场查询=假阴性，12-28 首案；执行口径落盘前 prompt 第二步第 3 块，Q-20261228-01〕；**不写 series、不建证据卡、不写 active-context、不 git 提交**，账本走 run_archive --kind watch，**严禁占用收盘日报路径**；2026-11-11 用户批准新建、11-12 首跑；账本 close 后同款飞书推送，`--file` 指向 `-premarket.md`，2026-12-03 接线） |
 | 独立证据 | `evidence/YYYY-MM/E-*.md` |
 | 看板行情快照 | `output/daily-watch/market-data.json`（`generate_daily_report.py` 收盘日报后自动导出〔`export_hub_market.py`：最新日快照 + 本地序列库，hub-ui「市场」页只读它〕；行情随每份收盘日报更新，页面是历史快照非实时。`export_hub_market.py` 只重投影已落盘的快照与序列、**不抓行情**——要新报价就重跑日报；口径见 `tools/daily-watch/README.md`） |
 | 假设证据 | `hypothesis/H*.md`（只追加证据引用） |
