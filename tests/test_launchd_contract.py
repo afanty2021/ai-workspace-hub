@@ -15,6 +15,10 @@ prompt / install_launchd.sh 此前零测试锁（tests 引用全 0 行，阳性�
 - ts 格式写↔读契约（r8 M-9）：三包装器写侧 ``date '+%F %T'``（=``%Y-%m-%d %H:%M:%S``）
   与 automation_runs_health.py 读侧 ``strptime("%Y-%m-%d %H:%M:%S")`` 成对——写侧漂移
   会让全行「不可解析」点名（可见但计数爆炸），此锁防无声漂移
+- 模型面钉档（Q-20261230-01）：tools/cron/*.js 过 ``node --check``（缺 node 跳过；
+  平台中立、无 bash -n 的 windows 判读力问题）；run_zcode_prompt.sh 引用
+  pin_cron_model.js 的锚+该文件仓内存在——wrapper 引用改名/删除后的 js=每次
+  派发走「钉档失败退回宿主缺省」分支，钉档静默失效
 """
 
 from __future__ import annotations
@@ -107,6 +111,28 @@ class PromptAnchorTests(unittest.TestCase):
         text = (CRON_DIR / "prompts" / "close-of-day-1810.txt").read_text(
             encoding="utf-8")
         self.assertIn("update_cross_asset_history", text)
+
+
+class NodeContractTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "缺 node：跳过")
+    def test_node_scripts_pass_node_check(self) -> None:
+        # 与 bash -n 腿对称；node --check 平台中立，无 windows 判读力问题
+        js_files = sorted(CRON_DIR.glob("*.js"))
+        self.assertTrue(js_files, "tools/cron/ 下应有 js 工件（pin_cron_model.js）")
+        for js in js_files:
+            proc = subprocess.run(
+                [shutil.which("node"), "--check", str(js)],
+                capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, f"{js.name} node --check 失败:\n{proc.stderr}")
+
+    def test_wrapper_model_pin_helper_anchor(self) -> None:
+        # Q-20261230-01：wrapper 钉档走 pin_cron_model.js——引用与实体成对，
+        # 断链=钉档静默失效（每次派发退回宿主缺省，不报红）
+        wrapper = (CRON_DIR / "run_zcode_prompt.sh").read_text(encoding="utf-8")
+        self.assertIn("pin_cron_model.js", wrapper)
+        self.assertTrue(
+            (CRON_DIR / "pin_cron_model.js").exists(),
+            "run_zcode_prompt.sh 引用的 pin_cron_model.js 不在 tools/cron/ 下")
 
 
 class TimestampContractTests(unittest.TestCase):

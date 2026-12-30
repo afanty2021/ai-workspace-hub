@@ -1,6 +1,7 @@
 #!/bin/bash
 # zcode 无头 prompt 运行器（LLM 档 launchd 迁移机械件，2026-12-24 试点第二层）
 # 2026-12-25 r6 修复波：互斥锁两形态修根（I-1）+ 失败状态文件（I-5/D5）+ 模型面登记（I-2/D2）
+# 2026-12-30：模型面钉档本机 oMLX（Q-20261230-01），机制见下方「模型面」段
 # 用法: run_zcode_prompt.sh <prompt-file> [label]
 #   <prompt-file>  完整 prompt 文本文件（UTF-8）
 #   [label]        日志名（缺省 prompt 文件名去扩展名）
@@ -15,10 +16,17 @@
 #       且 r6 版 kill 后不 wait，子进程退出延迟内锁已消失、同 label 新触发可并发
 #       重入（r6 I-1a 探针复现+r8 席 A E7 量化残余窗；12-25 13:00 install 循环
 #       bootout 杀在跑盘前作业=该形态生产前科）。
-# 模型面: 无头 -p 无 --model flag（CLI 0.18.4 实测，也无 ZCODE_MODEL env）——
-#       实跑用宿主配置缺省模型（12-25 实证 GLM-5.4，premarket 日志 :38）；
-#       app 档登记 GLM-5.3-Flash/max 与实跑的偏离=试点已知状态（r6 I-2/D2 双登记，
-#       CHANGELOG「launchd 调度试点落地」条勘注+queue Q-20261225-03）。
+# 模型面: 无头 -p 无 --model flag（CLI 0.18.4 实测，也无 ZCODE_MODEL env）。宿主
+#       缺省模型的落点=personal provider config 信封内 config.defaultModelSelection
+#       （bundle 证据: server-core.js「parsed.config.defaultModelSelection」/
+#       「(await this.#personal.read()).defaultModelSelection」；12-25~12-28 实跑
+#       缺省=GLM-5.4）。2026-12-30 起（Q-20261230-01）本 wrapper 派发的会话钉档到
+#       本机 oMLX 模型（下方 CRON_MODEL_* 常量）：pin_cron_model.js 生成 cron 专用
+#       副本 ~/.zcode/v2/provider_config.cron.json（0600，含明文 apiKey 严禁入仓）
+#       并把 ZCODE_PERSONAL_PROVIDER_CONFIG_FILE 指过去——钉档只作用于本 wrapper 的
+#       无头会话，交互会话仍读原文件不受影响；副本生成失败退回宿主缺省继续跑
+#       （可用性优先，模型面不计入失败检出网）。app 档登记 GLM-5.3-Flash/max 与
+#       实跑的历史偏离=r6 I-2/D2 双登记（queue Q-20261225-03）。
 # 失败检出: rc≠0（含各拦截段 exit 8 与 TERM 143）追加一行 JSON 到
 #       <repo>/data/.state/launchd-failures.jsonl（r6 I-5/D5，盘前 f 项
 #       automation_runs_health.py 同扫此文件；旧版「wrapper 日志兜底」不是检出，本件才是）。
@@ -64,7 +72,39 @@ elif [ "${ZCODE_ALLOW_NO_BUILTIN:-0}" != "1" ]; then
     record_failure 8 provider-config-missing
     exit 8
 fi
-[ -f "$HOME/.zcode/v2/provider_config.json" ] && export ZCODE_PERSONAL_PROVIDER_CONFIG_FILE="$HOME/.zcode/v2/provider_config.json"
+# 模型面钉档（机制见头注「模型面」段）：副本生成失败退回宿主缺省继续跑，
+# 不落失败记录——模型面不是作业成败面，f 项检出网只盯作业本身。
+CRON_MODEL_PROVIDER="new-provider-2"
+CRON_MODEL_ID="Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit"
+CRON_MODEL_LEVEL="low"   # oMLX 档位 low/medium/high/xhigh；本地 30B 钉 low 保 08:35/18:10 时窗
+CRON_MODEL_PIN=1         # 0=退回宿主缺省（GLM-5.4），不改代码可回滚
+
+# 分档覆盖（2026-12-30 用户拍板「盘前档回滚 bigmodel coding plan 的 GLM-5.3-Flash、思考程度 low，
+# 18:10 收盘档不退」）：12-30 08:35 首验实测 omlx 串行队列 1.3~5.2 tok/s（watchlist 长会话树
+# 74 子代理占道+13 路大上下文缓存+SSD 分页驱逐），盘前档首轮 48 分钟零完成（GLM 同档 12 分钟）。
+# 盘前档回 Muse-Glimmer=删本 case 段。
+case "$LABEL" in
+    premarket-0835)
+        CRON_MODEL_PROVIDER="bigmodel-api"
+        CRON_MODEL_ID="GLM-5.3-Flash"
+        CRON_MODEL_LEVEL="low" ;;
+esac
+PERSONAL_CFG="$HOME/.zcode/v2/provider_config.json"
+MODEL_FACE="host-default"
+if [ -f "$PERSONAL_CFG" ]; then
+    if [ "$CRON_MODEL_PIN" = "1" ] && \
+        "$NODE_BIN" "$SCRIPT_DIR/pin_cron_model.js" \
+            "$PERSONAL_CFG" "$HOME/.zcode/v2/provider_config.cron.json" \
+            "$CRON_MODEL_PROVIDER" "$CRON_MODEL_ID" "$CRON_MODEL_LEVEL"; then
+        export ZCODE_PERSONAL_PROVIDER_CONFIG_FILE="$HOME/.zcode/v2/provider_config.cron.json"
+        MODEL_FACE="${CRON_MODEL_ID}(pin,level=${CRON_MODEL_LEVEL})"
+    else
+        if [ "$CRON_MODEL_PIN" = "1" ]; then
+            echo "钉档副本生成失败，本次退回宿主缺省模型: $PERSONAL_CFG" >&2
+        fi
+        export ZCODE_PERSONAL_PROVIDER_CONFIG_FILE="$PERSONAL_CFG"
+    fi
+fi
 export ZCODE_ENV=production ZCODE_RUNTIME_ENV=production
 
 # 同 label 互斥锁（mkdir 原子锁，macOS 无 flock）
@@ -106,7 +146,7 @@ else
 fi
 
 exec >> "$LOG" 2>&1
-echo "=== run $(date '+%F %T') launcher=headless label=$LABEL release=$REL pid=$$ model=host-default（-p 无 --model flag，模型面见头注） ==="
+echo "=== run $(date '+%F %T') launcher=headless label=$LABEL release=$REL pid=$$ model=${MODEL_FACE}（模型面机制见头注） ==="
 cd "$REPO"
 "$NODE_BIN" "$CLI" -p "$(cat "$PROMPT_FILE")" --cwd "$REPO" --no-color &
 CHILD_PID=$!
