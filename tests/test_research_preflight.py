@@ -352,8 +352,10 @@ review_due: 2020-01-01
         first_receipt = receipt.read_text(encoding="utf-8")
         first_report = report.read_text(encoding="utf-8")
 
-        # 第二次同输入：拒绝覆盖、三面零改动
-        code, stdout, stderr = run("英飞凌 IFX.DE 功率半导体", [])
+        # 第二次异 context 重跑：拒绝覆盖、三面零改动。异 context 令 PF-ID 非幂等
+        # ——若守卫被后移到 update_research_file 之后，报告会先被改写为新 PF-ID，
+        # 「报告逐字节不变」断言即红（r9 I-1：锁守卫顺序义务，g12b 变异可检出）。
+        code, stdout, stderr = run("英飞凌 IFX.DE 功率半导体 碳化硅", [])
         self.assertEqual(code, 2)
         self.assertIn("拒绝覆盖", stderr)
         self.assertIn("--force", stderr)
@@ -369,6 +371,21 @@ review_due: 2020-01-01
         self.assertNotEqual(second_receipt, first_receipt)
         self.assertIn("PF-R-OVR-", second_receipt)
         self.assertIn("preflight_id: PF-R-OVR-", report.read_text(encoding="utf-8"))
+
+    def test_save_receipt_exists_raises_without_force(self) -> None:
+        # r9 M-3：save_receipt 的 ReceiptExistsError 兜底是「防直调方绕过 CLI
+        # 预检」的第二道防线——CLI 层拒绝覆盖已有锁（test_cli_record_refuses_
+        # overwrite_of_existing_receipt），但兜底自身此前无直调测试（被 main()
+        # 的 CLI 预检遮蔽，删兜底变异 0 红）。本发直调断言兜底承重 + force 通道。
+        result = PREFLIGHT.build_preflight(
+            self.root, context="兜底直调测试", research_id="R-BK"
+        )
+        first = PREFLIGHT.save_receipt(self.root, result)
+        self.assertTrue(first.is_file())
+        with self.assertRaises(PREFLIGHT.ReceiptExistsError):
+            PREFLIGHT.save_receipt(self.root, result)
+        overwritten = PREFLIGHT.save_receipt(self.root, result, force=True)
+        self.assertEqual(overwritten, first)
 
     def test_doctor_verifies_report_against_preflight_receipt(self) -> None:
         report = self.root / "output/research/doctor.md"
