@@ -23,9 +23,11 @@ prompt / install_launchd.sh 此前零测试锁（tests 引用全 0 行，阳性�
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -147,6 +149,97 @@ class TimestampContractTests(unittest.TestCase):
             text = (CRON_DIR / name).read_text(encoding="utf-8")
             self.assertIn("date '+%F %T'", text,
                           f"{name} 写侧 ts 格式漂移（契约=date '+%F %T'）")
+
+
+class WrapperBehaviorAnchorTests(unittest.TestCase):
+    """r9 M-7/M-10：run_zcode_prompt.sh 行为面文本锁——这两行是并发闭合与生产
+    验证的承重改动，删除=行为静默回退且无红信号（契约网此前只锁静态引用锚）。"""
+
+    def test_term_trap_reaps_child_with_wait(self) -> None:
+        # r9 M-7（席B M-1）：r8 M-1 修根行——TERM/INT trap `kill` 后 `wait` 收割
+        # 子进程再 exit，闭合并发重入窗（旧版无 wait 时锁随 EXIT trap 在子进程退出
+        # 延迟内已消失，同 label 新触发可拿锁并发重入）。删 wait 曾 0 红（仅靠 r8
+        # 手工替身探针验证过）；本锁钉住 trap 内 kill+wait 配对（:149 主流程的
+        # 单独 wait 不匹配本子串，锁的是 trap 内那一处）。
+        wrapper = (CRON_DIR / "run_zcode_prompt.sh").read_text(encoding="utf-8")
+        self.assertIn('kill "$CHILD_PID" 2>/dev/null; wait "$CHILD_PID" 2>/dev/null',
+                      wrapper)
+
+    def test_model_face_logged_in_run_banner(self) -> None:
+        # r9 M-10（席B M-6）：wrapper 启动 banner 的 model=${MODEL_FACE} 是 f2f1830
+        # 生产首验的观测面（launchd-*.out 日志行 model=…(pin,level=…)）——删除=生产
+        # 验证路径静默消失（无法从日志确认本档实际走的模型面）。删/回退曾 0 红。
+        wrapper = (CRON_DIR / "run_zcode_prompt.sh").read_text(encoding="utf-8")
+        self.assertIn("model=${MODEL_FACE}", wrapper)
+
+
+class PinModelJsBehaviorTests(unittest.TestCase):
+    """r9 M-5/M-8：pin_cron_model.js 行为面测试（node subprocess + 夹具信封）。
+    node --check 只锁语法；providerId 校验（M-8）与 dst 守卫（M-5）是手用风险的
+    显式拦截，删之 0 红。本 class 实跑钉档脚本断言退出码与副作用。"""
+
+    def _envelope(self, tmp: str) -> Path:
+        src = Path(tmp) / "provider_config.json"
+        src.write_text(json.dumps({
+            "schemaVersion": 1,
+            "config": {"providerOrder": ["new-provider-2", "other-provider"]},
+        }), encoding="utf-8")
+        return src
+
+    def _run(self, src: Path, dst: Path, provider: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [shutil.which("node"), str(CRON_DIR / "pin_cron_model.js"),
+             str(src), str(dst), provider, "some-model", "high"],
+            capture_output=True, text=True)
+
+    @unittest.skipUnless(shutil.which("node"), "缺 node：跳过")
+    def test_rejects_provider_not_in_order(self) -> None:
+        # r9 M-8（席B M-3）：providerId 不在 providerOrder → exit 5、不写 dst
+        # （钉空 provider=静默无效钉档，f2f1830 自述要显式拦；删校验 g3 曾 0 红）
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._envelope(tmp)
+            dst = Path(tmp) / "provider_config.cron.json"
+            proc = self._run(src, dst, "bogus-provider")
+            self.assertEqual(proc.returncode, 5, proc.stderr)
+            self.assertIn("providerOrder", proc.stderr)
+            self.assertFalse(dst.exists(), "拒绝路径不应写 dst")
+
+    @unittest.skipUnless(shutil.which("node"), "缺 node：跳过")
+    def test_rejects_dst_same_as_src(self) -> None:
+        # r9 M-5：dst===src → exit 7（拒绝原地覆写宿主 config；手用传两遍同路径
+        # 曾令宿主 config 被原地注入覆写）
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._envelope(tmp)
+            proc = self._run(src, src, "new-provider-2")
+            self.assertEqual(proc.returncode, 7, proc.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "缺 node：跳过")
+    def test_rejects_dst_inside_repo(self) -> None:
+        # r9 M-5：dst 位于仓内 → exit 7（副本含明文 apiKey 严禁入仓；硬约束头注 :14）
+        candidate = REPO_ROOT / "should_not_be_written_by_test.json"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                src = self._envelope(tmp)
+                proc = self._run(src, candidate, "new-provider-2")
+                self.assertEqual(proc.returncode, 7, proc.stderr)
+        finally:
+            candidate.unlink(missing_ok=True)
+        self.assertFalse(candidate.exists())
+
+    @unittest.skipUnless(shutil.which("node"), "缺 node：跳过")
+    def test_accepts_valid_provider_and_writes_dst(self) -> None:
+        # 正路径：合法 providerId → exit 0、写 dst、注入 defaultModelSelection
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._envelope(tmp)
+            dst = Path(tmp) / "provider_config.cron.json"
+            proc = self._run(src, dst, "new-provider-2")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(dst.exists())
+            doc = json.loads(dst.read_text(encoding="utf-8"))
+            sel = doc["config"]["defaultModelSelection"]
+            self.assertEqual(sel["providerId"], "new-provider-2")
+            self.assertEqual(sel["modelId"], "some-model")
+            self.assertEqual(sel["options"]["reasoningLevel"], "high")
 
 
 if __name__ == "__main__":

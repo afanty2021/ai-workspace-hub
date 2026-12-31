@@ -16,6 +16,7 @@
 // 无效钉档，显式拦下（wrapper 侧退回宿主缺省，可用性优先）。
 "use strict";
 const fs = require("fs");
+const path = require("path");
 
 const args = process.argv.slice(2);
 if (args.length < 4) {
@@ -50,6 +51,19 @@ if (!cfg.providerOrder.includes(providerId)) {
     "providerId 不在 providerOrder: " + providerId +
     " ∈ [" + cfg.providerOrder.join(", ") + "]");
   process.exit(5);
+}
+// r9 M-5：dst 守卫——拒绝原地覆写宿主 config（dst===src）与 apiKey 入仓
+// （dst 位于仓内）。硬约束：副本含明文 apiKey，必须留在仓外（头注 :14）。
+const repoRoot = path.resolve(__dirname, "..", "..");
+const srcAbs = path.resolve(src);
+const dstAbs = path.resolve(dst);
+if (dstAbs === srcAbs) {
+  console.error("dst 与 src 同一路径——拒绝原地覆写宿主 config: " + dst);
+  process.exit(7);
+}
+if (dstAbs === repoRoot || dstAbs.startsWith(repoRoot + path.sep)) {
+  console.error("dst 位于仓内——副本含明文 apiKey 严禁入仓: " + dst);
+  process.exit(7);
 }
 const selection = { providerId: providerId, modelId: modelId };
 if (level) selection.options = { reasoningLevel: level };

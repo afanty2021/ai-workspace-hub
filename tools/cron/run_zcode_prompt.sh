@@ -23,7 +23,8 @@
 #       「(await this.#personal.read()).defaultModelSelection」；12-25~12-28 实跑
 #       缺省=GLM-5.4）。2026-12-30 起（Q-20261230-01）本 wrapper 派发的会话钉档到
 #       本机 oMLX 模型（下方 CRON_MODEL_* 常量）：pin_cron_model.js 生成 cron 专用
-#       副本 ~/.zcode/v2/provider_config.cron.json（0600，含明文 apiKey 严禁入仓）
+#       副本 ~/.zcode/v2/provider_config.cron.<label>.json（0600，含明文 apiKey
+#       严禁入仓；r9 M-6 加 label 后缀消跨档并发共享副本竞态）
 #       并把 ZCODE_PERSONAL_PROVIDER_CONFIG_FILE 指过去——钉档只作用于本 wrapper 的
 #       无头会话，交互会话仍读原文件不受影响；副本生成失败退回宿主缺省继续跑
 #       （可用性优先，模型面不计入失败检出网）。app 档登记 GLM-5.3-Flash/max 与
@@ -90,9 +91,9 @@ MODEL_FACE="host-default"
 if [ -f "$PERSONAL_CFG" ]; then
     if [ "$CRON_MODEL_PIN" = "1" ] && \
         "$NODE_BIN" "$SCRIPT_DIR/pin_cron_model.js" \
-            "$PERSONAL_CFG" "$HOME/.zcode/v2/provider_config.cron.json" \
+            "$PERSONAL_CFG" "$HOME/.zcode/v2/provider_config.cron.$LABEL.json" \
             "$CRON_MODEL_PROVIDER" "$CRON_MODEL_ID" "$CRON_MODEL_LEVEL"; then
-        export ZCODE_PERSONAL_PROVIDER_CONFIG_FILE="$HOME/.zcode/v2/provider_config.cron.json"
+        export ZCODE_PERSONAL_PROVIDER_CONFIG_FILE="$HOME/.zcode/v2/provider_config.cron.$LABEL.json"
         MODEL_FACE="${CRON_MODEL_ID}(pin,level=${CRON_MODEL_LEVEL})"
     else
         if [ "$CRON_MODEL_PIN" = "1" ]; then
