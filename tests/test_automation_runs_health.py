@@ -119,6 +119,16 @@ class AutomationRunsHealthTests(unittest.TestCase):
         self.assertTrue(any("LAUNCHD-FAIL qlib-download rc=1" in ln for ln in lines))
         self.assertTrue(any("库不可用" in ln for ln in lines))
 
+    def test_corrupt_db_with_empty_launchd_not_clean(self) -> None:
+        # r9 M-2：「库损坏×launchd 无行」形态——failed/stuck/launchd_lines 全空时，
+        # `or db_error` disjunct 是唯一阻止函数误报「全部干净」的条件（:195）。
+        # 删该 disjunct 会令库损坏被静默吞成「全部干净」（检出网静默死亡，I-4 同族）。
+        bad = Path(tempfile.mkdtemp()) / "notadb.sqlite"
+        bad.write_bytes(b"this is not a database" * 10)
+        lines = arh.scan(bad, now=NOW, launchd_path=NO_LAUNCHD)  # NO_LAUNCHD 不存在=launchd 无行
+        self.assertTrue(any("库不可用" in ln for ln in lines))
+        self.assertFalse(any("全部干净" in ln for ln in lines))
+
 
 class LaunchdFailuresSectionTests(unittest.TestCase):
     """r6 I-5/D5：launchd 包装器失败状态文件段（rc≠0 → jsonl → 盘前 f 项扫描面）。"""

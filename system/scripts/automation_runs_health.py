@@ -4,7 +4,7 @@
 背景：automation_runs 表 outcome=failed 全部 error=None（12-20/21 五档 3~13 秒败无诊断）、
 12-19 18:10 档 outcome=running 卡死至今无人察觉——档位级失败此前无任何告警出口
 （TIP/ERP 的 friction 门槛只覆盖脚本级失败）。本脚本从 ~/.zcode 库的**只读副本**扫
-近 48h 运行记录，点名 failed 与卡死 running 档；恒 exit 0（仪表级，不阻塞盘前档）。
+近 96h 运行记录，点名 failed 与卡死 running 档；恒 exit 0（仪表级，不阻塞盘前档）。
 
 2026-12-25 r6 扩展（I-5/D5，launchd 迁移后四档不在 app 库）：同扫 launchd 包装器
 失败状态文件 `data/.state/launchd-failures.jsonl`（rc≠0 时包装器追加一行 JSON，
@@ -24,7 +24,7 @@ Mon-Fri 排程=周五白天到周六早间的档失败永不进入任何工作�
 
 输出（人类可读，盘前会话逐行转引）::
 
-    [automation-runs-health] 窗口 48h：failed=2 卡死running=1 asleep=3 正常=N launchd失败=1
+    [automation-runs-health] 窗口 96h：failed=2 卡死running=1 asleep=3 正常=N launchd失败=1
       FAILED automation-xxxx…（盘后数据批量）trigger=schedule 12-21 18:10 error=None（无诊断信息）
       RUNNING-STUCK automation-yyyy…（美元流动性档）12-19 18:10 卡死 41h（updated 未再推进）
       LAUNCHD-FAIL us-liquidity-slot rc=1 2026-12-25 18:26:01 log=~/Library/Logs/…
