@@ -174,3 +174,5 @@ for lst in ${EXPECT_LISTS[@]+"${EXPECT_LISTS[@]}"}; do
 done
 [ $MISSING -eq 0 ] || { echo "SELF CHECK FAILED" >&2; exit 1; }
 echo "SANDBOX_BUILT $SB"
+# r9 修根（2026-12-31 用户拍板①）：构建完成即提示推送态禁判——环境层兜底，覆盖「席位没读任务书」形态
+echo "⚠️ 推送态/远端状态禁判：沙箱 origin=主检出路径，沙箱内 origin/main 非真实 remote——是否已推送一律由协调者主检出 SSH 直连核（git ls-remote origin main），勿在沙箱内判（README「任务书硬提示」；r9 两席踩坑首案）"

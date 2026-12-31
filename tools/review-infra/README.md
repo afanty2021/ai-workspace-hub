@@ -46,6 +46,25 @@ wc -l "$SB/nonet.log"               # 须为 0 行；非 0 = 有命令尝试过�
 - 直接用解释器绝对路径而不是 `conda run`：`conda run` 不透传 stdin（仓规：脚本落文件再跑，本就如此）。
 - 子代理跑脚本带 `PYTHONDONTWRITEBYTECODE=1`（`guarded.sh` 已内置）。
 
+## 任务书硬提示（硬规则，2026-12-31 r9 修根）
+
+席位任务书由协调者逐次评审现写（仓内无模板文件），**必含以下硬提示、原文照抄**：
+
+> **推送态与远端状态一律由协调者主检出 SSH 直连核**（`git ls-remote origin main`、
+> `git log origin/main..HEAD`）。沙箱内 `origin` 指向主检出路径，沙箱里的 `origin/main`
+> 不是真实 github remote——**席位勿在沙箱内判推送态**：`git rev-parse HEAD origin/main`、
+> `git log origin/main..HEAD` 等一切远端状态查询同此禁判；需要推送态结论时写
+> 「待协调者主检出核」，不得自行下结论。
+
+- 背景：沙箱 origin 推送态陷阱已两案复发——README 与 build_sandbox.sh 头注均已明文记载，
+  r9 两席仍在沙箱内判并双双误判「已推送」（friction-log 2026-12-31 条）。文档护栏在场、
+  实操未内化=纯文档修根已失败一次，故本修根双层：①本段任务书硬提示，覆盖席位判推送态的
+  三形态（rev-parse 直判 / `log origin/main..HEAD` 空判 / 报告措辞「已在 origin/main」）；
+  ②build_sandbox.sh 构建完成时 echo 机械提示（环境层兜底，覆盖「席位没读任务书」形态——
+  r9 失败模式正是文档在场未内化）。
+- 协调者回收时照例主检出 SSH 复核（r9 报告 §〇 先例）；席位报告出现沙箱内推送态结论=违例，
+  协调者勘正并回写报告。
+
 ## 护栏覆盖面
 
 - **拦**：`connect` / `connect_ex` / `getaddrinfo` / `gethostbyname` / `gethostbyname_ex` / `gethostbyaddr` /
