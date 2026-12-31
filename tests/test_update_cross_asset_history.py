@@ -577,6 +577,21 @@ class SinaSourceTests(unittest.TestCase):
         secids = [c.kwargs["params"]["secid"] for c in mock_get.call_args_list]
         self.assertEqual(secids, ["102.CL00Y", "112.B00Y"])
 
+    def test_main_accepts_lowercase_ticker_via_upper_normalization(self) -> None:
+        # r9 M-4：--tickers 大小写归一（update_cross_asset_history.py:675 `.upper()`）
+        # 行为锁——删 .upper() 后小写票从接受变 fail-loud 拒绝（白名单键全大写），
+        # 语义静默变化无红。小写 cl=f 归一命中 CL=F 并 dispatch 东财 102.CL00Y。
+        # （定稿建议 hg00y，但 HG00Y 主源=sina 链、mock 面重；cl=f 走东财 kline
+        # 与 crude 测试同构，锁的是同一 `.upper()` 归一点，等价。）
+        with patch("update_cross_asset_history.requests.get",
+                   return_value=_kline_response([
+                       "2026-11-25,84.09,84.039,84.48,83.80,0,0",
+                   ])) as mock_get, \
+                patch("market_data_io.resolve_data_root", return_value=self.root):
+            ucah.main(["--tickers", "cl=f", "--throttle", "0"])  # 小写→归一 CL=F
+        secids = [c.kwargs["params"]["secid"] for c in mock_get.call_args_list]
+        self.assertIn("102.CL00Y", secids)  # 归一后命中 CL=F 的东财 secid
+
 
 class ParseTencentKlineTests(unittest.TestCase):
     """腾讯 ifzq fqkline 解析（Q-20261225-02）：day 列序 [date, open, close, high,
@@ -1062,6 +1077,7 @@ class SourceChainTests(unittest.TestCase):
         self.assertEqual(len(mock_get.call_args_list), 1)  # fred 单请求，东财零调用
         self.assertIn("疑似假日/非交易日", captured.getvalue())
         self.assertIn("接受 1 行", captured.getvalue())
+        self.assertIn("或该源历史起点晚于窗起", captured.getvalue())  # r9 M-9：r8 M-6 新文案半句锁
         self.assertNotIn("降级", captured.getvalue())
         rows = [json.loads(x) for x in (self.root / "market" / "series" / "^TNX.jsonl")
                 .read_text(encoding="utf-8").splitlines()]
