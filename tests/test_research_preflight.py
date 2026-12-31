@@ -306,6 +306,70 @@ review_due: 2020-01-01
         self.assertIn("other-session.md", stderr.getvalue())
         self.assertFalse((self.root / "output/research/preflight/R-TAKEN.md").exists())
 
+    def test_cli_record_refuses_overwrite_of_existing_receipt(self) -> None:
+        # 2026-12-31 覆盖事故修根（Q-20261231-02 选 a）：重跑同 ID 研究默认
+        # 拒绝覆盖已存在回执——原始扫描记录不可再生且目录未入 git；守卫须
+        # 先于 update_research_file，拒绝路径下报告/回执/usage 三面零改动；
+        # --force 是唯一覆盖通道（显式逃生门）。
+        report = self.root / "output/research/ifx-overwrite.md"
+        report.parent.mkdir(parents=True)
+        report.write_text(
+            "---\nid: R-OVR\nstatus: draft\npreflight_id:\n"
+            "knowledge_used: []\nwiki_pages_loaded: []\n---\n\n# IFX\n",
+            encoding="utf-8",
+        )
+        write_page(
+            self.root / "wiki/entities/ifx.md",
+            "title: 英飞凌\nticker: [IFX.DE]\nstatus: current",
+            "# 英飞凌\n\n功率半导体。",
+        )
+
+        def run(context: str, extra: list[str]) -> tuple[int, str, str]:
+            argv = [
+                "research_preflight.py",
+                "--root",
+                str(self.root),
+                "--context",
+                context,
+                "--research-id",
+                "R-OVR",
+                "--research-file",
+                str(report),
+                "--record",
+                *extra,
+            ]
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with patch("sys.argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
+                code = PREFLIGHT.main()
+            return code, stdout.getvalue(), stderr.getvalue()
+
+        code, stdout, stderr = run("英飞凌 IFX.DE 功率半导体", [])
+        self.assertEqual(code, 0, stderr)
+        receipt = self.root / "output/research/preflight/R-OVR.md"
+        self.assertTrue(receipt.is_file())
+        usage = self.root / "workspace/knowledge-usage.jsonl"
+        first_receipt = receipt.read_text(encoding="utf-8")
+        first_report = report.read_text(encoding="utf-8")
+
+        # 第二次同输入：拒绝覆盖、三面零改动
+        code, stdout, stderr = run("英飞凌 IFX.DE 功率半导体", [])
+        self.assertEqual(code, 2)
+        self.assertIn("拒绝覆盖", stderr)
+        self.assertIn("--force", stderr)
+        self.assertIn("--save", stderr)
+        self.assertEqual(receipt.read_text(encoding="utf-8"), first_receipt)
+        self.assertEqual(report.read_text(encoding="utf-8"), first_report)
+        self.assertEqual(len(usage.read_text(encoding="utf-8").strip().splitlines()), 1)
+
+        # --force + 不同 context：唯一覆盖通道，回执与报告 PF-ID 均推进
+        code, stdout, stderr = run("英飞凌 IFX.DE 功率半导体 碳化硅", ["--force"])
+        self.assertEqual(code, 0, stderr)
+        second_receipt = receipt.read_text(encoding="utf-8")
+        self.assertNotEqual(second_receipt, first_receipt)
+        self.assertIn("PF-R-OVR-", second_receipt)
+        self.assertIn("preflight_id: PF-R-OVR-", report.read_text(encoding="utf-8"))
+
     def test_doctor_verifies_report_against_preflight_receipt(self) -> None:
         report = self.root / "output/research/doctor.md"
         report.parent.mkdir(parents=True)

@@ -529,12 +529,30 @@ def find_research_id_clash(root: Path, research_id: str, own_file: Path) -> str 
     return None
 
 
-def save_receipt(root: Path, result: dict[str, Any], requested: Path | None = None) -> Path:
+class ReceiptExistsError(Exception):
+    """目标回执已存在且未指定 --force（2026-12-31 覆盖事故修根，Q-20261231-02 选 a）。"""
+
+
+def receipt_target_path(root: Path, result: dict[str, Any], requested: Path | None = None) -> Path:
     if requested is None:
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", str(result["research_id"] or result["id"]))
-        path = root / "output" / "research" / "preflight" / f"{filename}.md"
-    else:
-        path = requested if requested.is_absolute() else root / requested
+        return root / "output" / "research" / "preflight" / f"{filename}.md"
+    return requested if requested.is_absolute() else root / requested
+
+
+def save_receipt(
+    root: Path,
+    result: dict[str, Any],
+    requested: Path | None = None,
+    force: bool = False,
+) -> Path:
+    path = receipt_target_path(root, result, requested)
+    if path.exists() and not force:
+        # 2026-12-31 覆盖事故修根（Q-20261231-02 选 a）：回执是不可再生的原始
+        # 扫描记录且 output/research/preflight/ 未入 git，静默覆写=不可恢复损失
+        # （首案：12-31 复盘回填重跑覆盖 11-08 原始回执）。CLI 在 main() 里于
+        # update_research_file 之前预检同一条件；此处守卫兜底直调方。
+        raise ReceiptExistsError(display_path(path, root))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(render_receipt(result), encoding="utf-8")
     return path
@@ -595,6 +613,11 @@ def main() -> int:
     parser.add_argument("--include-raw", action="store_true")
     parser.add_argument("--record", action="store_true")
     parser.add_argument("--save", type=Path)
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="覆盖已存在的回执（缺省拒绝覆盖，防丢原始扫描记录）",
+    )
     parser.add_argument("--research-file", type=Path)
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -630,6 +653,18 @@ def main() -> int:
         include_review=args.include_review,
         include_raw=args.include_raw,
     )
+    if args.record or args.save:
+        # 守卫必须先于 update_research_file：否则拒绝覆盖时研究报告的
+        # frontmatter 已被改写，留下部分变更状态（2026-12-31 修根）。
+        target = receipt_target_path(root, result, args.save)
+        if target.exists() and not args.force:
+            print(
+                "ERROR: 回执已存在，拒绝覆盖——原始扫描记录不可再生且未入 git"
+                f"（2026-12-31 覆盖事故修根）：{display_path(target, root)}。"
+                "重跑同 ID 研究请用 --save 指定新路径；确认要覆盖时加 --force。",
+                file=sys.stderr,
+            )
+            return 2
     if args.research_file:
         try:
             research_path = update_research_file(root, args.research_file, result)
@@ -641,7 +676,11 @@ def main() -> int:
         result["knowledge_invocation_id"] = lifecycle.record_load(
             root, result["context"], result["knowledge"], args.research_id
         )
-    saved = save_receipt(root, result, args.save) if args.record or args.save else None
+    saved = (
+        save_receipt(root, result, args.save, force=args.force)
+        if args.record or args.save
+        else None
+    )
     if saved:
         result["receipt_path"] = display_path(saved, root)
     if args.json:
