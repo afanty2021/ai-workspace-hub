@@ -2,6 +2,7 @@
 # zcode 无头 prompt 运行器（LLM 档 launchd 迁移机械件，2026-12-24 试点第二层）
 # 2026-12-25 r6 修复波：互斥锁两形态修根（I-1）+ 失败状态文件（I-5/D5）+ 模型面登记（I-2/D2）
 # 2026-12-30：模型面钉档本机 oMLX（Q-20261230-01），机制见下方「模型面」段
+# 2026-12-31：钉档模型改 Qwen4-35B-A3B-UD-Q4_K_M、effort=high（盘前/收盘两档统一）
 # 用法: run_zcode_prompt.sh <prompt-file> [label]
 #   <prompt-file>  完整 prompt 文本文件（UTF-8）
 #   [label]        日志名（缺省 prompt 文件名去扩展名）
@@ -74,21 +75,16 @@ elif [ "${ZCODE_ALLOW_NO_BUILTIN:-0}" != "1" ]; then
 fi
 # 模型面钉档（机制见头注「模型面」段）：副本生成失败退回宿主缺省继续跑，
 # 不落失败记录——模型面不是作业成败面，f 项检出网只盯作业本身。
+# 2026-12-31 用户点名：盘前/收盘两 LLM 档统一改 Qwen4-35B-A3B-UD-Q4_K_M，provider 不变
+# 仍本机 oMLX（new-provider-2），effort=high——本模型档位选项只有 low/high/xhigh、无 medium
+# （host provider_config modelConfigRules 实证）；回滚=改本三行或 CRON_MODEL_PIN=0。
+# 历史：12-30 钉档 Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit/low（Q-20261230-01），同日盘前档
+# 两度分档（GLM-5.3-Flash/low 回滚→Muse-Glimmer/medium，Q-20261230-01 拍板回执+Q-20261230-02）；
+# 12-31 起 case 分档段退役，两档同走下方缺省常量。
 CRON_MODEL_PROVIDER="new-provider-2"
-CRON_MODEL_ID="Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit"
-CRON_MODEL_LEVEL="low"   # oMLX 档位 low/medium/high/xhigh；本地 30B 钉 low 保 08:35/18:10 时窗
+CRON_MODEL_ID="Qwen4-35B-A3B-UD-Q4_K_M"
+CRON_MODEL_LEVEL="high"
 CRON_MODEL_PIN=1         # 0=退回宿主缺省（GLM-5.4），不改代码可回滚
-
-# 分档覆盖（2026-12-30 用户拍板「盘前档回滚 bigmodel coding plan 的 GLM-5.3-Flash、思考程度 low，
-# 18:10 收盘档不退」）：12-30 08:35 首验实测 omlx 串行队列 1.3~5.2 tok/s（watchlist 长会话树
-# 74 子代理占道+13 路大上下文缓存+SSD 分页驱逐），盘前档首轮 48 分钟零完成（GLM 同档 12 分钟）。
-# 盘前档回 Muse-Glimmer=删本 case 段。
-case "$LABEL" in
-    premarket-0835)
-        CRON_MODEL_PROVIDER="bigmodel-api"
-        CRON_MODEL_ID="GLM-5.3-Flash"
-        CRON_MODEL_LEVEL="low" ;;
-esac
 PERSONAL_CFG="$HOME/.zcode/v2/provider_config.json"
 MODEL_FACE="host-default"
 if [ -f "$PERSONAL_CFG" ]; then

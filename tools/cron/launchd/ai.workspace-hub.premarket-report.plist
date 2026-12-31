@@ -5,7 +5,7 @@
     <key>Label</key>
     <string>ai.workspace-hub.premarket-report</string>
     <key>Comment</key>
-    <string>每交易日 08:35 盘前日报（LLM 档，zcode 无头 -p）——launchd 迁移第二层（2026-12-24 用户暂停 app automation-c2895bd5 后切换），Weekday 1-5=周一至周五；prompt=tools/cron/prompts/premarket-0835.txt（自 DB 原样提取）</string>
+    <string>每交易日 08:00 盘前日报（LLM 档，zcode 无头 -p；2026-12-24 launchd 迁移第二层起档时 08:35，2026-12-30 用户拍板前移 08:00 换 Muse-Glimmer/medium 时延余量），Weekday 1-5=周一至周五；prompt=tools/cron/prompts/premarket-0835.txt（文件名/label 沿 0835 历史名，排程已 08:00）</string>
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
@@ -16,19 +16,19 @@
     <key>StartCalendarInterval</key>
     <array>
         <dict>
-            <key>Weekday</key><integer>1</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+            <key>Weekday</key><integer>1</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer>
         </dict>
         <dict>
-            <key>Weekday</key><integer>2</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+            <key>Weekday</key><integer>2</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer>
         </dict>
         <dict>
-            <key>Weekday</key><integer>3</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+            <key>Weekday</key><integer>3</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer>
         </dict>
         <dict>
-            <key>Weekday</key><integer>4</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+            <key>Weekday</key><integer>4</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer>
         </dict>
         <dict>
-            <key>Weekday</key><integer>5</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>35</integer>
+            <key>Weekday</key><integer>5</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer>
         </dict>
     </array>
     <key>StandardOutPath</key>
