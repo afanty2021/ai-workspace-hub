@@ -19,11 +19,17 @@ prompt / install_launchd.sh 此前零测试锁（tests 引用全 0 行，阳性�
   平台中立、无 bash -n 的 windows 判读力问题）；run_zcode_prompt.sh 引用
   pin_cron_model.js 的锚+该文件仓内存在——wrapper 引用改名/删除后的 js=每次
   派发走「钉档失败退回宿主缺省」分支，钉档静默失效
+- r9 复查补锁（2027-01-01）：pin 副本路径 per-label 后缀锚（r9 M-6 修复本体，
+  回退共享路径曾 0 红）；盘前 plist 排程语义锁（Q-20261230-02 拍板值
+  Weekday 1-5×08:00，Minute 0→35 全回退曾 0 红）；钉档常量结构锚（M-11 作废后
+  的等价承接，只锁在场不锁具体值）；pin js dst=symlink→src 拒绝（r9 复查 M-1
+  realpath 统一的行为锁，修复前 rc=0 原地覆写 src）
 """
 
 from __future__ import annotations
 
 import json
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -100,6 +106,21 @@ class PlistContractTests(unittest.TestCase):
                     candidate.exists(),
                     f"{plist.name} 引用的 {Path(ref).name} 不在 tools/cron/ 下")
 
+    def test_premarket_schedule_is_weekday_8am(self) -> None:
+        # r9 复查 M-3（席B）：排程零锁——premarket 五档 Minute 0→35 全回退曾
+        # 0 红（08:00=+35 分钟对冲本地 30B 串行队列时延的拍板值，Q-20261230-02；
+        # 回 35 分即回到时延敏感窗）。plistlib 纯解析不依赖 plutil（全平台可跑，
+        # 无 skip）：StartCalendarInterval 必须恰为 Weekday 1-5 × Hour 8 × Minute 0
+        plist = PLIST_DIR / "ai.workspace-hub.premarket-report.plist"
+        with plist.open("rb") as fh:
+            data = plistlib.load(fh)
+        slots = data["StartCalendarInterval"]
+        self.assertIsInstance(slots, list, "盘前档排程应为 StartCalendarInterval 数组")
+        got = sorted((s["Weekday"], s["Hour"], s["Minute"]) for s in slots)
+        self.assertEqual(
+            got, [(d, 8, 0) for d in (1, 2, 3, 4, 5)],
+            "盘前档排程漂移（拍板=Weekday 1-5 × 08:00，Q-20261230-02）")
+
 
 class PromptAnchorTests(unittest.TestCase):
     def test_premarket_prompt_has_health_anchor(self) -> None:
@@ -172,6 +193,30 @@ class WrapperBehaviorAnchorTests(unittest.TestCase):
         wrapper = (CRON_DIR / "run_zcode_prompt.sh").read_text(encoding="utf-8")
         self.assertIn("model=${MODEL_FACE}", wrapper)
 
+    def test_pin_copy_path_carries_label_suffix(self) -> None:
+        # r9 复查 M-2（席A≡席B，协调者复现）：M-6 修复本体零回归锁——副本路径
+        # per-label 后缀（provider_config.cron.$LABEL.json）消除跨 label 并发
+        # 后写者胜竞态；回退共享路径 provider_config.cron.json 曾 15 发 0 红。
+        # >=2 钉住读写两处调用点（:94 写 / :96 export），容忍未来合法新增。
+        wrapper = (CRON_DIR / "run_zcode_prompt.sh").read_text(encoding="utf-8")
+        self.assertGreaterEqual(
+            wrapper.count("provider_config.cron.$LABEL.json"), 2,
+            "pin 副本路径 per-label 后缀丢失（M-6 竞态修复回退）")
+
+    def test_model_pin_constants_present_and_pin_flag_bounded(self) -> None:
+        # r9 复查 M-4（席A≡席B，结构锚裁决）：M-11 作废后模型面决策的唯一承载
+        # =常量四行，整段删除曾 0 红（V12/v4 实证）。本锁只锁「结构在场」——
+        # 三常量非空赋值 + CRON_MODEL_PIN∈{0,1}；不锁具体模型值（改档=常态拍板
+        # 操作，值锚与拍板节奏冲突；Q-20261231-04 处置回执留痕）。
+        wrapper = (CRON_DIR / "run_zcode_prompt.sh").read_text(encoding="utf-8")
+        for key in ("CRON_MODEL_PROVIDER", "CRON_MODEL_ID", "CRON_MODEL_LEVEL"):
+            self.assertRegex(
+                wrapper, rf'(?m)^{key}="[^"]+"$',
+                msg=f"{key} 常量缺失或空值（模型面结构锚）")
+        self.assertRegex(
+            wrapper, r'(?m)^CRON_MODEL_PIN=[01]([ \t]*(#.*)?)$',
+            msg="CRON_MODEL_PIN 缺失或非 0/1（承重开关结构锚）")
+
 
 class PinModelJsBehaviorTests(unittest.TestCase):
     """r9 M-5/M-8：pin_cron_model.js 行为面测试（node subprocess + 夹具信封）。
@@ -212,6 +257,66 @@ class PinModelJsBehaviorTests(unittest.TestCase):
             src = self._envelope(tmp)
             proc = self._run(src, src, "new-provider-2")
             self.assertEqual(proc.returncode, 7, proc.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "缺 node：跳过")
+    def test_rejects_dst_symlink_to_src(self) -> None:
+        # r9 复查 M-1 形态②（席A，协调者复现）：dst 为指向 src 的 symlink——
+        # 修复前字串比较放行（dstAbs≠srcAbs）、writeFileSync 跟随 symlink
+        # 原地覆写 src=宿主 config 被注入。realpath 统一后 dstReal===srcReal
+        # → exit 7 且 src 原文不动。/tmp→/private/tmp 前缀形态（形态①）由
+        # dirname realpath 同堵，加 tmp 前缀腿一并断言。
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._envelope(tmp)
+            dst = Path(tmp) / "dst_link.json"
+            dst.symlink_to(src)
+            before = src.read_text(encoding="utf-8")
+            proc = self._run(src, dst, "new-provider-2")
+            self.assertEqual(proc.returncode, 7, proc.stderr)
+            self.assertEqual(
+                src.read_text(encoding="utf-8"), before,
+                "拒绝路径不得经由 symlink 改写 src")
+
+    @unittest.skipUnless(shutil.which("node"), "缺 node：跳过")
+    def test_rejects_dst_symlinked_dir_into_repo(self) -> None:
+        # r9 复查 M-1 形态①（席A）：dst 经 symlink 化的祖先目录指进仓内——
+        # 修复前 repoRoot 用 __dirname realpath 而 dst 只 lexical resolve，
+        # 词法前缀不命中即放行（沙箱实案=/tmp→/private/tmp 前缀差异下 dst
+        # 指仓内 rc=0 写入成功）；macOS 下 TemporaryDirectory 本身就在
+        # /var→/private/var symlink 链上，本测通用复现同一形态。修根后 dst
+        # 不存在腿对 dirname realpath，与 repoRoot 同口径 → exit 7 不落盘。
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._envelope(tmp)
+            repo_link = Path(tmp) / "repo_link"
+            repo_link.symlink_to(REPO_ROOT, target_is_directory=True)
+            dst = repo_link / "should_not_be_written_by_test.json"
+            proc = self._run(src, dst, "new-provider-2")
+            self.assertEqual(proc.returncode, 7, proc.stderr)
+            self.assertFalse(
+                (REPO_ROOT / "should_not_be_written_by_test.json").exists(),
+                "symlink 化 dst 不得穿透写入仓内")
+
+    @unittest.skipUnless(shutil.which("node"), "缺 node：跳过")
+    def test_rejects_dst_symlink_alt_case_spelling(self) -> None:
+        # r9 复查 M-1 形态③（协调者本机实证，2027-01-02）：大小写不敏感卷上
+        # symlink 目标串的大小写拼法可与 realpath 规范形不同（本机实证
+        # /Users/berton/github vs /Users/berton/Github）——字串前缀比对漏判、
+        # dev+ino 祖先链比对双免疫。改写拼法仅在大小写不敏感卷上仍指向同一
+        # 目录：不指向同目录（大小写敏感卷）则形态不存在，skip。
+        parts = REPO_ROOT.parts
+        swapped = Path(
+            parts[0], *[p[:-1] + p[-1].swapcase() for p in parts[1:] if p])
+        if not swapped.exists():
+            self.skipTest("大小写敏感卷：改写拼法不构成同目录，形态不适用")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self._envelope(tmp)
+            link = Path(tmp) / "repo_altcase"
+            link.symlink_to(swapped, target_is_directory=True)
+            dst = link / "should_not_be_written_by_test.json"
+            proc = self._run(src, dst, "new-provider-2")
+            self.assertEqual(proc.returncode, 7, proc.stderr)
+            self.assertFalse(
+                (REPO_ROOT / "should_not_be_written_by_test.json").exists(),
+                "改写拼法 symlink 不得穿透写入仓内")
 
     @unittest.skipUnless(shutil.which("node"), "缺 node：跳过")
     def test_rejects_dst_inside_repo(self) -> None:
