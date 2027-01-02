@@ -5,7 +5,7 @@
     <key>Label</key>
     <string>ai.workspace-hub.premarket-report</string>
     <key>Comment</key>
-    <string>每交易日 08:00 盘前日报（LLM 档，zcode 无头 -p；2026-12-24 launchd 迁移第二层起档时 08:35，2026-12-30 用户拍板前移 08:00 换 Muse-Glimmer/medium 时延余量），Weekday 1-5=周一至周五；prompt=tools/cron/prompts/premarket-0835.txt（文件名/label 沿 0835 历史名，排程已 08:00）</string>
+    <string>每交易日 08:00 盘前日报（LLM 档，zcode 无头 -p；2026-12-24 launchd 迁移第二层起档时 08:35，2026-12-30 用户拍板前移 08:00 换 Muse-Glimmer/medium 时延余量；模型面 2026-12-31 起=Qwen4-35B-A3B-UD-Q4_K_M/high，见 wrapper 常量 Q-20261231-04），Weekday 1-5=周一至周五；prompt=tools/cron/prompts/premarket-0835.txt（文件名/label 沿 0835 历史名，排程已 08:00）</string>
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
